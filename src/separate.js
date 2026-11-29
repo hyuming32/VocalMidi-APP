@@ -88,7 +88,10 @@ export class MDXCore {
    * left/right：44.1 kHz 立體聲 Float32Array → 模型主音軌 [left, right]。
    * onProgress(done, total, timing)；shouldStop() 回傳 true 時中止。
    */
-  async primary(left, right, { onProgress, shouldStop } = {}) {
+  /**
+   * cached(k)：回傳已存的第 k 段結果 [L, R]（長度 gen）或 null；onChunk(k, L, R)：每段完成時呼叫（可 await，用來存進度）。
+   */
+  async primary(left, right, { onProgress, shouldStop, cached, onChunk } = {}) {
     const frames = left.length, { gen, trim, chunk } = this;
     const pad = gen - (frames % gen);
     const total = (frames + pad) / gen;
@@ -98,6 +101,13 @@ export class MDXCore {
     for (let k = 0; k < total; k++) {
       if (shouldStop && shouldStop()) throw new Error('已取消');
       const start = k * gen;          // 在 padded（前面補 trim 個 0）中的位置
+      const saved = cached ? cached(k) : null;
+      if (saved) {
+        const n = Math.min(gen, frames - start);
+        outL.set(saved[0].subarray(0, n), start); outR.set(saved[1].subarray(0, n), start);
+        if (onProgress) onProgress(k + 1, total, timing, true);
+        continue;
+      }
       for (let i = 0; i < chunk; i++) {
         const j = start + i - trim;
         segL[i] = j >= 0 && j < frames ? left[j] : 0;
@@ -115,7 +125,11 @@ export class MDXCore {
         if (o >= frames) break;
         outL[o] = L[trim + i] * this.compensate; outR[o] = R[trim + i] * this.compensate;
       }
-      if (onProgress) onProgress(k + 1, total, timing);
+      if (onChunk) {
+        const n = Math.min(gen, frames - start);
+        await onChunk(k, outL.slice(start, start + n), outR.slice(start, start + n));
+      }
+      if (onProgress) onProgress(k + 1, total, timing, false);
     }
     return [outL, outR];
   }

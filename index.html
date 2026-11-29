@@ -19,6 +19,15 @@
 </header>
 
 <main>
+  <section class="card hidden" id="resume">
+    <h2>上次的工作</h2>
+    <p id="resumeText"></p>
+    <div class="row buttons">
+      <button id="resumeGo">繼續處理</button>
+      <button id="resumeDrop" class="secondary">刪除</button>
+    </div>
+  </section>
+
   <section class="card" id="pick">
     <h2>1. 選擇歌曲</h2>
     <label class="file">
@@ -59,7 +68,7 @@
     <div class="stage" id="stage">準備中…</div>
     <progress id="bar" max="1" value="0"></progress>
     <div class="hint" id="eta"></div>
-    <p class="hint">處理時請保持畫面開啟、不要切到其他 App。</p>
+    <p class="hint">處理時請保持畫面開啟。iPhone 切到其他 App 或鎖定螢幕時會暫停；回來就會繼續。萬一頁面被系統關掉，重新打開會出現「繼續處理」，從中斷的段落接著做。</p>
     <button id="stop" class="secondary">停止</button>
   </section>
 
