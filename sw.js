@@ -1,5 +1,5 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-96567ba';
+const VERSION = '0.1.0-57da021';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',

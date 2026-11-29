@@ -83,15 +83,17 @@ function decodeBytes(buf) {
 const VIDEO = /\.(mp4|m4v|mov|3gp)$/i;
 
 async function decodeVideo(f) {
-  const { m4a, aac, skipSeconds } = await extractAac(f);
-  log(`影片聲音軌：M4A ${(m4a.length / 1048576).toFixed(1)} MB，編碼延遲 ${(skipSeconds * 1000).toFixed(0)} ms`);
-  try {
-    return { audio: await decodeBytes(m4a.buffer), skip: 0 };          // 編輯清單由解碼器處理
-  } catch (e) {
-    log(`M4A 解碼失敗：${e && e.message || e}，改用 ADTS`);
-    const audio = await decodeBytes(aac.buffer.slice(aac.byteOffset, aac.byteOffset + aac.byteLength));
-    return { audio, skip: Math.round(skipSeconds * MODEL_RATE) };
+  const { m4a, aac, skipSeconds, fragmented } = await extractAac(f);
+  log(`影片聲音軌：AAC ${(aac.length / 1048576).toFixed(1)} MB${fragmented ? '（分段式 MP4）' : ''}，編碼延遲 ${(skipSeconds * 1000).toFixed(0)} ms`);
+  if (m4a) {
+    try {
+      return { audio: await decodeBytes(m4a.buffer), skip: 0 };          // 編輯清單由解碼器處理
+    } catch (e) {
+      log(`M4A 解碼失敗：${e && e.message || e}，改用 ADTS`);
+    }
   }
+  const audio = await decodeBytes(aac.buffer.slice(aac.byteOffset, aac.byteOffset + aac.byteLength));
+  return { audio, skip: Math.round(skipSeconds * MODEL_RATE) };
 }
 
 async function decode(f, limitSeconds) {
@@ -200,7 +202,9 @@ async function start() {
     info.dimT = [32, 64, 128, 256].includes(chosen) ? chosen : (mobile ? 64 : 256);   // 'auto' 或讀不到時用預設
     log(`分段選項值：${JSON.stringify($('segment')?.value)}`);
     log(`分段大小 ${info.dimT}`);
-    worker.postMessage({ type: 'run', left, right, rate: MODEL_RATE, backend: info.backendRequest, dimT: info.dimT, modelUrl: new URL(MODEL_URL, location.href).href },
+    let backend = info.backendRequest;
+    if (backend === 'auto' && /iPhone|iPad|iPod/.test(navigator.userAgent)) { backend = 'wasm'; log('iPhone／iPad：自動改用 CPU（GPU 目前會崩潰）'); }
+    worker.postMessage({ type: 'run', left, right, rate: MODEL_RATE, backend, dimT: info.dimT, modelUrl: new URL(MODEL_URL, location.href).href },
       [left.buffer, right.buffer]);
   } catch (e) { fail(e, info); }
 }

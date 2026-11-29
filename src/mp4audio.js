@@ -20,6 +20,7 @@ async function topBoxes(file) {
     else if (size === 0) size = file.size - pos;
     if (size < header) break;
     if (!(type in out)) out[type] = [pos, size, header];
+    if (type === 'moof') (out.moofs = out.moofs || []).push([pos, size]);
     pos += size;
   }
   return out;
@@ -177,26 +178,77 @@ export async function extractAac(file, onProgress) {
         if (mediaTime >= 0) { skipSeconds = mediaTime / timescale; break; }    // −1＝空白段，略過
       }
     }
+    const tkhd = child(b, trak, 'tkhd');
+    const trackId = tkhd ? u32(b, tkhd.body + (b[tkhd.body] === 1 ? 20 : 12)) : 1;
     const stco = child(b, stbl, 'stco') || child(b, stbl, 'co64');
     const mvhd = children(b, moov.body, moov.end).find((c) => c.type === 'mvhd');
     const entryInfo = { channels: (b[entry.body + 16] << 8) | b[entry.body + 17], rate: ((b[entry.body + 24] << 8) | b[entry.body + 25]) };
-    found = { config: audioSpecificConfig(b, esds, entryInfo), table: sampleTable(b, stbl), skipSeconds, trak, stco, mvhd };
+    let trexSize = 0;
+    const mvex = children(b, moov.body, moov.end).find((c) => c.type === 'mvex');
+    if (mvex) for (const t of children(b, mvex.body, mvex.end)) if (t.type === 'trex' && u32(b, t.body + 4) === trackId) trexSize = u32(b, t.body + 16);
+    found = { config: audioSpecificConfig(b, esds, entryInfo), table: sampleTable(b, stbl), skipSeconds, trak, stco, mvhd, trackId, trexSize };
     break;
   }
   if (!found) throw new Error('影片裡沒有聲音軌');
   if (found.error) throw new Error(found.error);
-  const { config, table: { sizes, chunks }, skipSeconds, trak, stco, mvhd } = found;
-  // 先讀出每個 chunk 的樣本（只讀聲音資料）。
+  const { config, table, skipSeconds, trak, stco, mvhd, trackId, trexSize } = found;
+  // chunks：[{ offset, sizes: [...] }]，一般 MP4 來自樣本表；分段式（fragmented）MP4 來自各 moof。
+  let chunks = table.chunks.map((ch) => ({ offset: ch.offset, sizes: Array.from(table.sizes.subarray(ch.first, ch.first + ch.count)) }));
+  const fragmented = !chunks.length && top.moofs && top.moofs.length;
+  if (fragmented) chunks = await fragmentChunks(file, top.moofs, trackId, trexSize);
+  if (!chunks.length) throw new Error('影片的聲音軌沒有資料');
+  // 讀出聲音樣本（只讀聲音資料，不讀影像）。
   const pieces = [];
   let dataLen = 0, done = 0;
+  const total = chunks.reduce((n, ch) => n + ch.sizes.length, 0);
   for (const ch of chunks) {
     let len = 0;
-    for (let i = 0; i < ch.count; i++) len += sizes[ch.first + i];
+    for (const size of ch.sizes) len += size;
     pieces.push(await readRange(file, ch.offset, ch.offset + len));
-    dataLen += len; done += ch.count;
-    if (onProgress) onProgress(done, sizes.length);
+    dataLen += len; done += ch.sizes.length;
+    if (onProgress) onProgress(done, total);
   }
-  return { m4a: buildM4a(b, trak, stco, mvhd, pieces, dataLen), aac: buildAdts(config, sizes, chunks, pieces), skipSeconds };
+  return {
+    m4a: fragmented ? null : buildM4a(b, trak, stco, mvhd, pieces, dataLen),
+    aac: buildAdts(config, chunks, pieces), skipSeconds, fragmented: !!fragmented,
+  };
+}
+
+/** 分段式 MP4：從每個 moof 的 traf／trun 找出這條聲音軌的樣本位置與大小。 */
+async function fragmentChunks(file, moofs, trackId, trexSize) {
+  const out = [];
+  for (const [start, size] of moofs) {
+    const m = await readRange(file, start, start + size);
+    for (const traf of children(m, 8, m.length).filter((c) => c.type === 'traf')) {
+      const tfhd = child(m, traf, 'tfhd');
+      if (!tfhd || u32(m, tfhd.body + 4) !== trackId) continue;
+      const flags = u32(m, tfhd.body) & 0xffffff;
+      let p = tfhd.body + 8, base = start, defaultSize = trexSize;
+      if (flags & 0x01) { base = u32(m, p) * 4294967296 + u32(m, p + 4); p += 8; }
+      if (flags & 0x02) p += 4;
+      if (flags & 0x08) p += 4;
+      if (flags & 0x10) { defaultSize = u32(m, p); p += 4; }
+      let next = base;                         // 沒有 data_offset 的 trun 接在前一個後面
+      for (const trun of children(m, traf.body, traf.end).filter((c) => c.type === 'trun')) {
+        const tf = u32(m, trun.body) & 0xffffff, count = u32(m, trun.body + 4);
+        let q = trun.body + 8, offset = next;
+        if (tf & 0x01) { offset = base + (u32(m, q) | 0); q += 4; }
+        if (tf & 0x04) q += 4;
+        const sizes = [];
+        for (let i = 0; i < count; i++) {
+          if (tf & 0x100) q += 4;
+          let sz = defaultSize;
+          if (tf & 0x200) { sz = u32(m, q); q += 4; }
+          if (tf & 0x400) q += 4;
+          if (tf & 0x800) q += 4;
+          sizes.push(sz);
+        }
+        if (sizes.length) out.push({ offset, sizes });
+        next = offset + sizes.reduce((a, b2) => a + b2, 0);
+      }
+    }
+  }
+  return out;
 }
 
 function box(type, ...parts) {
@@ -238,16 +290,16 @@ function buildM4a(b, trak, stco, mvhd, pieces, dataLen) {
   return out;
 }
 
-function buildAdts(config, sizes, chunks, pieces) {
+function buildAdts(config, chunks, pieces) {
   let total = 0;
-  for (const s of sizes) total += s + 7;
+  for (const ch of chunks) for (const sz of ch.sizes) total += sz + 7;
   const out = new Uint8Array(total), profile = config.objectType - 1;
   let o = 0;
   chunks.forEach((ch, k) => {
     const data = pieces[k];
     let p = 0;
-    for (let i = 0; i < ch.count; i++) {
-      const size = sizes[ch.first + i], frame = size + 7;
+    for (const size of ch.sizes) {
+      const frame = size + 7;
       out[o] = 0xff; out[o + 1] = 0xf1;
       out[o + 2] = (profile << 6) | (config.freqIndex << 2) | (config.channels >> 2);
       out[o + 3] = ((config.channels & 3) << 6) | (frame >> 11);
