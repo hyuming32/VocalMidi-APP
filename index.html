@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2a44">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="VocalMIDI">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<title>VocalMIDI 實測版</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>VocalMIDI <small>手機實測版 <span id="version"></span></small></h1>
+  <p class="sub">在這台裝置上測試：人聲分離 → 音高分析 → 轉音符 → 匯出 MIDI。歌曲不會上傳，全部在本機處理。</p>
+</header>
+
+<main>
+  <section class="card" id="pick">
+    <h2>1. 選擇歌曲</h2>
+    <label class="file">
+      <input type="file" id="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.mp4,.mov">
+      <span id="fileLabel">選擇歌曲或影片…</span>
+    </label>
+    <div class="row">
+      <label>計算方式
+        <select id="backend">
+          <option value="auto">自動（先試 GPU）</option>
+          <option value="webgpu">只用 GPU（WebGPU）</option>
+          <option value="wasm">只用 CPU（WASM）</option>
+        </select>
+      </label>
+      <label>長度
+        <select id="limit">
+          <option value="30">只測前 30 秒</option>
+          <option value="60">只測前 60 秒</option>
+          <option value="0">整首（最長 15 分鐘）</option>
+        </select>
+      </label>
+    </div>
+    <button id="start" disabled>開始處理</button>
+    <p class="hint" id="env"></p>
+  </section>
+
+  <section class="card hidden" id="work">
+    <h2>2. 處理中</h2>
+    <div class="stage" id="stage">準備中…</div>
+    <progress id="bar" max="1" value="0"></progress>
+    <div class="hint" id="eta"></div>
+    <p class="hint">處理時請保持畫面開啟、不要切到其他 App。</p>
+    <button id="stop" class="secondary">停止</button>
+  </section>
+
+  <section class="card hidden" id="result">
+    <h2>3. 結果</h2>
+    <div id="summary"></div>
+    <div class="roll-wrap"><canvas id="roll" height="220"></canvas></div>
+    <div class="row players">
+      <label>人聲<audio id="vocal" controls preload="none"></audio></label>
+      <label>伴奏<audio id="music" controls preload="none"></audio></label>
+    </div>
+    <div class="row buttons">
+      <button id="saveMidi">匯出 MIDI</button>
+      <button id="saveVocal" class="secondary">匯出人聲 WAV</button>
+      <button id="saveMusic" class="secondary">匯出伴奏 WAV</button>
+    </div>
+    <h3>實測報告</h3>
+    <pre id="report"></pre>
+    <button id="copyReport" class="secondary">複製報告</button>
+  </section>
+</main>
+
+<footer>
+  分離模型：UVR-MDX-NET-Voc_FT（UVR 團隊，MIT 授權）。第一次使用需下載約 60 MB，之後可離線使用。
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

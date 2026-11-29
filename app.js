@@ -1,0 +1,237 @@
+// 手機實測版介面：選歌 → 解碼 → 交給 worker 處理 → 顯示結果與實測報告。
+import { MODEL_RATE } from './src/separate.js';
+
+const MODEL_URL = 'models/UVR-MDX-NET-Voc_FT.w16.onnx';
+const VENDOR = ['vendor/ort.webgpu.min.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.wasm'];
+const MAX_SECONDS = 15 * 60;
+const $ = (id) => document.getElementById(id);
+const fmt = (ms) => ms == null ? '-' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} 秒`;
+
+let file = null, worker = null, wakeLock = null, result = null, lastReport = '';
+
+// ---------- Service worker（離線＋多執行緒） ----------
+async function setupServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.register('sw.js');
+    // 第一次安裝後，頁面要由 service worker 接手才會有跨來源隔離（多執行緒），重新載入一次。
+    if (!navigator.serviceWorker.controller) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); }
+      });
+    } else if (!crossOriginIsolated && !sessionStorage.getItem('reloaded')) {
+      sessionStorage.setItem('reloaded', '1'); location.reload(); return;
+    }
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.type === 'version') $('version').textContent = e.data.version; });
+    (reg.active || reg.installing || reg.waiting)?.postMessage?.('version');
+    navigator.serviceWorker.controller?.postMessage('version');
+  } catch (e) { console.warn('service worker', e); }
+}
+
+async function environment() {
+  const parts = [];
+  parts.push('gpu' in navigator ? 'WebGPU：有' : 'WebGPU：無（只能用 CPU）');
+  parts.push(`跨來源隔離：${crossOriginIsolated ? '是（多執行緒）' : '否（單執行緒）'}`);
+  parts.push(`CPU 核心：${navigator.hardwareConcurrency || '?'}`);
+  if (navigator.deviceMemory) parts.push(`記憶體：約 ${navigator.deviceMemory} GB`);
+  try {
+    const cache = await caches.open('vocalmidi-assets-v1');
+    const have = await cache.match(MODEL_URL, { ignoreSearch: true });
+    parts.push(have ? '模型：已下載（可離線）' : '模型：尚未下載（第一次處理時下載約 60 MB）');
+  } catch { /* 沒有 Cache API */ }
+  $('env').textContent = parts.join('　·　');
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+}
+
+// ---------- 解碼 ----------
+async function decode(f, limitSeconds) {
+  const buf = await f.arrayBuffer();
+  const ctx = new OfflineAudioContext(2, MODEL_RATE, MODEL_RATE);
+  const audio = await new Promise((ok, fail) => {
+    const p = ctx.decodeAudioData(buf, ok, (e) => fail(e || new Error('無法解碼這個檔案')));
+    if (p && p.catch) p.catch(fail);
+  });
+  if (audio.sampleRate !== MODEL_RATE) throw new Error(`解碼後取樣率為 ${audio.sampleRate}`);
+  const total = audio.duration;
+  const seconds = Math.min(total, limitSeconds || MAX_SECONDS, MAX_SECONDS);
+  const n = Math.floor(seconds * MODEL_RATE);
+  const left = audio.getChannelData(0).slice(0, n);
+  const right = (audio.numberOfChannels > 1 ? audio.getChannelData(1) : audio.getChannelData(0)).slice(0, n);
+  return { left, right, seconds, total };
+}
+
+// ---------- 畫面保持開啟 ----------
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { /* 不支援或被拒 */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && worker && !wakeLock) keepAwake(true);
+});
+
+// ---------- 處理 ----------
+const STAGES = { model: '下載／讀取模型', session: '初始化推論引擎', separate: '分離人聲', analyze: '分析音高、轉音符' };
+
+async function start() {
+  if (!file) return;
+  $('start').disabled = true;
+  $('result').classList.add('hidden');
+  $('work').classList.remove('hidden');
+  $('stage').textContent = '解碼音訊…';
+  $('bar').removeAttribute('value');
+  $('eta').textContent = '';
+  const info = { file: file.name, sizeMB: file.size / 1048576, backendRequest: $('backend').value };
+  try {
+    let t = performance.now();
+    const { left, right, seconds, total } = await decode(file, Number($('limit').value));
+    info.decodeMs = performance.now() - t;
+    info.seconds = seconds; info.totalSeconds = total;
+    await keepAwake(true);
+    const wallStart = performance.now();
+    worker = new Worker('worker.js', { type: 'module' });
+    worker.onerror = (e) => fail(new Error(e.message || 'worker 錯誤'), info);
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'progress') {
+        $('stage').textContent = STAGES[data.stage] || data.stage;
+        if (data.total > 1) { $('bar').max = data.total; $('bar').value = data.done; } else $('bar').removeAttribute('value');
+        if (data.stage === 'model' && data.total > 1) $('eta').textContent = `${(data.done / 1048576).toFixed(1)} / ${(data.total / 1048576).toFixed(1)} MB`;
+        if (data.stage === 'separate') {
+          const left = data.elapsed / data.done * (data.total - data.done);
+          $('eta').textContent = `第 ${data.done}/${data.total} 段 · 已用 ${fmt(data.elapsed)} · 預估還要 ${fmt(left)}`;
+        }
+      } else if (data.type === 'backend') {
+        Object.assign(info, { ep: data.ep, fallback: data.fallback, gpu: data.gpu, threads: data.threads });
+        $('stage').textContent = `分離人聲（${data.ep === 'webgpu' ? 'GPU' : 'CPU'}）`;
+      } else if (data.type === 'done') {
+        info.wallMs = performance.now() - wallStart;
+        finish(data, info);
+      } else if (data.type === 'error') {
+        fail(new Error(data.message), { ...info, ...data.timing });
+      }
+    };
+    worker.postMessage({ type: 'run', left, right, rate: MODEL_RATE, backend: info.backendRequest, modelUrl: new URL(MODEL_URL, location.href).href },
+      [left.buffer, right.buffer]);
+  } catch (e) { fail(e, info); }
+}
+
+function stopWorker() {
+  if (worker) { worker.terminate(); worker = null; }
+  keepAwake(false);
+  $('start').disabled = !file;
+}
+
+function fail(error, info) {
+  stopWorker();
+  $('work').classList.add('hidden');
+  $('result').classList.remove('hidden');
+  $('summary').innerHTML = `<p><b>失敗：</b>${error.message}</p>`;
+  lastReport = report(info, null, error);
+  $('report').textContent = lastReport;
+}
+
+function finish(data, info) {
+  stopWorker();
+  result = data;
+  $('work').classList.add('hidden');
+  $('result').classList.remove('hidden');
+  const t = data.timing;
+  const rtf = t.separateMs / 1000 / info.seconds;
+  const perMin = t.separateMs / info.seconds * 60;
+  $('summary').innerHTML = `
+    <p class="big">${data.notes.length} 個音符</p>
+    <p>分離 ${info.seconds.toFixed(0)} 秒的音訊花了 <b>${fmt(t.separateMs)}</b>（${info.ep === 'webgpu' ? 'GPU' : 'CPU'}），
+    相當於每 1 分鐘歌曲約 <b>${fmt(perMin)}</b>；一首 4 分鐘的歌估計約 <b>${fmt(perMin * 4)}</b>。</p>`;
+  drawRoll(data, info.seconds);
+  $('vocal').src = URL.createObjectURL(new Blob([data.vocalWav], { type: 'audio/wav' }));
+  $('music').src = URL.createObjectURL(new Blob([data.musicWav], { type: 'audio/wav' }));
+  lastReport = report(info, data, null, rtf);
+  $('report').textContent = lastReport;
+  environment();
+}
+
+function report(info, data, error, rtf) {
+  const t = { ...(data ? data.timing : {}), ...info };
+  const lines = [
+    `VocalMIDI 實測版 ${$('version').textContent}`,
+    `時間：${new Date().toLocaleString()}`,
+    `裝置：${navigator.userAgent}`,
+    `CPU 核心：${navigator.hardwareConcurrency || '?'}　記憶體：${navigator.deviceMemory || '?'} GB　跨來源隔離：${crossOriginIsolated}`,
+    `安裝成 App：${matchMedia('(display-mode: standalone)').matches || navigator.standalone ? '是' : '否'}`,
+    `要求計算方式：${info.backendRequest}　實際：${t.ep || '-'}　執行緒：${t.threads ?? '-'}`,
+    t.fallback ? `GPU 失敗原因：${t.fallback}` : null,
+    t.gpu ? `GPU：${t.gpu}` : null,
+    `檔案：${info.file}（${info.sizeMB?.toFixed(1)} MB）　全長 ${info.totalSeconds?.toFixed(1) ?? '-'} 秒　處理 ${info.seconds?.toFixed(1) ?? '-'} 秒`,
+    `解碼：${fmt(t.decodeMs)}　載入執行環境：${fmt(t.runtimeMs)}　讀取模型：${fmt(t.modelLoadMs)}（${t.modelMB?.toFixed(1) ?? '-'} MB）　初始化：${fmt(t.sessionMs)}`,
+    `分離：${fmt(t.separateMs)}（${t.chunks ?? '-'} 段，第一段 ${fmt(t.firstChunkMs)}）` + (rtf ? `　即時倍率 ${rtf.toFixed(2)}x` : ''),
+    t.split ? `　其中 STFT ${fmt(t.split.stft)}　模型 ${fmt(t.split.model)}　iSTFT ${fmt(t.split.istft)}` : null,
+    `音高＋轉音符：${fmt(t.analyzeMs)}　WAV 輸出：${fmt(t.encodeMs)}　總計：${fmt(t.wallMs)}`,
+    data ? `音符：${data.notes.length}　調音偏移：${(data.tuning * 100).toFixed(1)} cents` : null,
+    performance.memory ? `JS 記憶體：${(performance.memory.usedJSHeapSize / 1048576).toFixed(0)} MB（上限 ${(performance.memory.jsHeapSizeLimit / 1048576).toFixed(0)} MB）` : null,
+    error ? `錯誤：${error.message}` : null,
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
+function drawRoll(data, seconds) {
+  const canvas = $('roll'), notes = data.notes, curve = data.curve.midi;
+  const pitches = notes.map((n) => n.pitch);
+  const lo = (pitches.length ? Math.min(...pitches) : 55) - 3, hi = (pitches.length ? Math.max(...pitches) : 79) + 3;
+  const pxPerSec = 60, cssW = Math.min(15000, Math.max(canvas.parentElement.clientWidth, seconds * pxPerSec)), cssH = 220;
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  canvas.style.width = `${cssW}px`; canvas.style.height = `${cssH}px`;
+  canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
+  const g = canvas.getContext('2d');
+  g.scale(dpr, dpr);
+  const x = (s) => s / seconds * cssW, y = (p) => cssH - (p - lo) / (hi - lo) * cssH;
+  g.fillStyle = '#0f172a'; g.fillRect(0, 0, cssW, cssH);
+  g.strokeStyle = 'rgba(255,255,255,.07)';
+  for (let p = Math.ceil(lo); p <= hi; p++) { if (p % 12 === 0) g.strokeStyle = 'rgba(255,255,255,.25)'; else g.strokeStyle = 'rgba(255,255,255,.06)'; g.beginPath(); g.moveTo(0, y(p)); g.lineTo(cssW, y(p)); g.stroke(); }
+  g.fillStyle = 'rgba(255,255,255,.4)'; g.font = '10px sans-serif';
+  for (let s = 0; s < seconds; s += 10) g.fillText(`${s}s`, x(s) + 2, 10);
+  const h = cssH / (hi - lo);
+  g.fillStyle = '#3b82f6';
+  for (const n of notes) g.fillRect(x(n.start), y(n.pitch + 0.5), Math.max(1, x(n.end) - x(n.start)), h);
+  g.strokeStyle = '#f59e0b'; g.lineWidth = 1.2; g.beginPath();
+  let pen = false;
+  for (let i = 0; i < curve.length; i++) {
+    const m = curve[i];
+    if (!Number.isFinite(m)) { pen = false; continue; }
+    const px = x(i * data.curve.frameSeconds), py = y(m);
+    if (pen) g.lineTo(px, py); else g.moveTo(px, py);
+    pen = true;
+  }
+  g.stroke();
+}
+
+// ---------- 存檔／分享 ----------
+async function save(bytes, name, type) {
+  const f = new File([bytes], name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(f); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const stem = () => (file?.name || 'song').replace(/\.[^.]+$/, '');
+
+$('file').addEventListener('change', (e) => {
+  file = e.target.files[0] || null;
+  $('fileLabel').textContent = file ? `${file.name}（${(file.size / 1048576).toFixed(1)} MB）` : '選擇歌曲或影片…';
+  $('start').disabled = !file;
+});
+$('start').addEventListener('click', start);
+$('stop').addEventListener('click', () => { stopWorker(); $('work').classList.add('hidden'); });
+$('saveMidi').addEventListener('click', () => result && save(result.midi, `${stem()}_melody.mid`, 'audio/midi'));
+$('saveVocal').addEventListener('click', () => result && save(result.vocalWav, `${stem()}_vocal.wav`, 'audio/wav'));
+$('saveMusic').addEventListener('click', () => result && save(result.musicWav, `${stem()}_music.wav`, 'audio/wav'));
+$('copyReport').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(lastReport); $('copyReport').textContent = '已複製'; }
+  catch { const r = document.createRange(); r.selectNodeContents($('report')); getSelection().removeAllRanges(); getSelection().addRange(r); }
+  setTimeout(() => { $('copyReport').textContent = '複製報告'; }, 2000);
+});
+
+setupServiceWorker().then(environment);
