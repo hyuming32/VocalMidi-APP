@@ -1,6 +1,7 @@
 // 手機實測版介面：選歌 → 解碼 → 交給 worker 處理 → 顯示結果與實測報告。
 import { MODEL_RATE } from './src/separate.js';
 import { isIsoMedia, extractAac } from './src/mp4audio.js';
+import { newJobId, saveJob, putData, getData, latestJob, deleteJob, deleteOtherJobs } from './src/jobstore.js';
 
 const MODEL_URL = 'models/UVR-MDX-NET-Voc_FT.w16d.onnx';
 const VENDOR = ['vendor/ort.webgpu.min.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.wasm'];
@@ -148,12 +149,11 @@ const STAGES = { model: '下載／讀取模型', session: '初始化推論引擎
 
 async function start() {
   if (!file) return;
+  askNotificationPermission();
   $('start').disabled = true;
-  $('result').classList.add('hidden');
-  $('work').classList.remove('hidden');
+  $('resume').classList.add('hidden');
+  showWork();
   $('stage').textContent = '解碼音訊…';
-  $('bar').removeAttribute('value');
-  $('eta').textContent = '';
   const info = { file: file.name, sizeMB: file.size / 1048576, backendRequest: $('backend').value };
   try {
     log(`開始：${file.name}（${info.sizeMB.toFixed(1)} MB，${file.type || '未知類型'}），版本 ${$('version').textContent}`);
@@ -162,55 +162,147 @@ async function start() {
     log(`解碼完成：${seconds.toFixed(1)} 秒`);
     info.decodeMs = performance.now() - t;
     info.seconds = seconds; info.totalSeconds = total;
-    await keepAwake(true);
-    const wallStart = performance.now();
-    worker = new Worker('worker.js', { type: 'module' });
-    worker.onerror = (e) => fail(new Error(e.message || 'worker 錯誤'), info);
-    lastProgress = Date.now(); lastStage = null;
-    clearInterval(watchdog);
-    watchdog = setInterval(() => {
-      const idle = (Date.now() - lastProgress) / 1000;
-      if (worker && idle > 90) $('eta').textContent = `已經 ${idle.toFixed(0)} 秒沒有進度。可能是記憶體不足被系統停止，請按「停止」後到下方複製診斷紀錄。`;
-    }, 5000);
-    worker.onmessageerror = () => log('worker 訊息錯誤');
-    worker.onmessage = ({ data }) => {
-      lastProgress = Date.now();
-      if (data.type === 'log') { log(`[worker] ${data.message}`); return; }
-      if (data.type !== 'progress') log(`${data.type} ${data.ep || ''} ${data.message || ''}`);
-      else if (data.stage !== lastStage) { lastStage = data.stage; log(`階段：${STAGES[data.stage] || data.stage}`); }
-      else if (data.stage === 'separate') log(`分離 ${data.done}/${data.total}，已用 ${fmt(data.elapsed)}`);
-      if (data.type === 'progress') {
-        $('stage').textContent = STAGES[data.stage] || data.stage;
-        if (data.total > 1) { $('bar').max = data.total; $('bar').value = data.done; } else $('bar').removeAttribute('value');
-        if (data.stage === 'model' && data.total > 1) $('eta').textContent = `${(data.done / 1048576).toFixed(1)} / ${(data.total / 1048576).toFixed(1)} MB`;
-        if (data.stage === 'separate') {
-          const left = data.elapsed / data.done * (data.total - data.done);
-          $('eta').textContent = `第 ${data.done}/${data.total} 段 · 已用 ${fmt(data.elapsed)} · 預估還要 ${fmt(left)}`;
-        }
-      } else if (data.type === 'backend') {
-        Object.assign(info, { ep: data.ep, fallback: data.fallback, gpu: data.gpu, threads: data.threads });
-        $('stage').textContent = `分離人聲（${data.ep === 'webgpu' ? 'GPU' : 'CPU'}）`;
-      } else if (data.type === 'done') {
-        info.wallMs = performance.now() - wallStart;
-        finish(data, info);
-      } else if (data.type === 'error') {
-        fail(new Error(data.message), { ...info, ...data.timing });
-      }
-    };
     const mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
     const chosen = Number($('segment')?.value);
     info.dimT = [32, 64, 128, 256].includes(chosen) ? chosen : (mobile ? 64 : 256);   // 'auto' 或讀不到時用預設
-    log(`分段選項值：${JSON.stringify($('segment')?.value)}`);
-    log(`分段大小 ${info.dimT}`);
-    let backend = info.backendRequest;
-    if (backend === 'auto' && /iPhone|iPad|iPod/.test(navigator.userAgent)) { backend = 'wasm'; log('iPhone／iPad：自動改用 CPU（GPU 目前會崩潰）'); }
-    worker.postMessage({ type: 'run', left, right, rate: MODEL_RATE, backend, dimT: info.dimT, modelUrl: new URL(MODEL_URL, location.href).href },
-      [left.buffer, right.buffer]);
+    log(`分段選項值：${JSON.stringify($('segment')?.value)}，分段大小 ${info.dimT}`);
+    info.backend = info.backendRequest;
+    if (info.backend === 'auto' && /iPhone|iPad|iPod/.test(navigator.userAgent)) { info.backend = 'wasm'; log('iPhone／iPad：自動改用 CPU（GPU 目前會崩潰）'); }
+    // 存下工作與輸入音訊：頁面被系統關掉也能從上次的段落接著做。
+    info.jobId = newJobId();
+    try {
+      await deleteOtherJobs(info.jobId);
+      await putData(`${info.jobId}:input`, { left, right });
+      await saveJob({ id: info.jobId, status: 'running', info, created: Date.now() });
+      log('已建立可接續的工作');
+    } catch (e) { log(`無法保存進度（${e.message}），這次無法接續`); info.jobId = null; }
+    runWorker({ left, right }, info, [left.buffer, right.buffer]);
   } catch (e) { fail(e, info); }
+}
+
+async function resumeJob(job) {
+  askNotificationPermission();
+  $('resume').classList.add('hidden');
+  $('start').disabled = true;
+  showWork();
+  const info = { ...job.info, resumed: true };
+  log(`接續工作：${info.file}（${job.done || 0}/${job.total || '?'} 段已完成）`);
+  runWorker({}, info, []);
+}
+
+function showWork() {
+  $('result').classList.add('hidden');
+  $('work').classList.remove('hidden');
+  $('bar').removeAttribute('value');
+  $('eta').textContent = '';
+}
+
+async function runWorker(audio, info, transfer) {
+  await keepAwake(true);
+  const wallStart = performance.now();
+  worker = new Worker('worker.js', { type: 'module' });
+  worker.onerror = (e) => fail(new Error(e.message || 'worker 錯誤'), info);
+  lastProgress = Date.now(); lastStage = null;
+  clearInterval(watchdog);
+  watchdog = setInterval(() => {
+    const idle = (Date.now() - lastProgress) / 1000;
+    if (worker && idle > 90) $('eta').textContent = `已經 ${idle.toFixed(0)} 秒沒有進度。可能是記憶體不足被系統停止，請按「停止」後到下方複製診斷紀錄。`;
+  }, 5000);
+  worker.onmessageerror = () => log('worker 訊息錯誤');
+  worker.onmessage = ({ data }) => {
+    lastProgress = Date.now();
+    if (data.type === 'log') { log(`[worker] ${data.message}`); return; }
+    if (data.type !== 'progress') log(`${data.type} ${data.ep || ''} ${data.message || ''}`);
+    else if (data.stage !== lastStage) { lastStage = data.stage; log(`階段：${STAGES[data.stage] || data.stage}`); }
+    else if (data.stage === 'separate' && data.computed) log(`分離 ${data.done}/${data.total}，已用 ${fmt(data.elapsed)}`);
+    if (data.type === 'progress') {
+      $('stage').textContent = STAGES[data.stage] || data.stage;
+      if (data.total > 1) { $('bar').max = data.total; $('bar').value = data.done; } else $('bar').removeAttribute('value');
+      if (data.stage === 'model' && data.total > 1) $('eta').textContent = `${(data.done / 1048576).toFixed(1)} / ${(data.total / 1048576).toFixed(1)} MB`;
+      if (data.stage === 'separate') {
+        const pct = Math.round(100 * data.done / data.total);
+        document.title = `(${pct}%) VocalMIDI`;
+        if (data.computed) {
+          const remain = data.elapsed / data.computed * (data.total - data.done);
+          const at = new Date(Date.now() + remain).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          $('eta').textContent = `第 ${data.done}/${data.total} 段（${pct}%）· 預估還要 ${fmt(remain)}，約 ${at} 完成` +
+            (data.resumed ? ` · 接續上次的 ${data.resumed} 段` : '');
+        }
+      }
+    } else if (data.type === 'backend') {
+      Object.assign(info, { ep: data.ep, fallback: data.fallback, gpu: data.gpu, threads: data.threads });
+      $('stage').textContent = `分離人聲（${data.ep === 'webgpu' ? 'GPU' : 'CPU'}）`;
+    } else if (data.type === 'done') {
+      info.wallMs = performance.now() - wallStart;
+      finish(data, info);
+      notifyDone(info, data);
+    } else if (data.type === 'error') {
+      fail(new Error(data.message), { ...info, ...data.timing });
+    }
+  };
+  worker.postMessage({ type: 'run', ...audio, rate: MODEL_RATE, backend: info.backend, dimT: info.dimT, jobId: info.jobId,
+    modelUrl: new URL(MODEL_URL, location.href).href }, transfer);
+}
+
+// ---------- 完成提示 ----------
+function askNotificationPermission() {
+  try {
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+  } catch { /* 不支援 */ }
+}
+
+async function notifyDone(info, data) {
+  document.title = '✅ 完成 · VocalMIDI';
+  try { navigator.vibrate?.([200, 100, 200]); } catch { /* 無 */ }
+  try {
+    const ctx = new AudioContext();
+    for (const [f, at] of [[880, 0], [1175, 0.15], [1568, 0.3]]) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f; g.gain.setValueAtTime(0.2, ctx.currentTime + at);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + at + 0.4);
+      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + at); o.stop(ctx.currentTime + at + 0.45);
+    }
+    setTimeout(() => ctx.close(), 1500);
+  } catch { /* 無 */ }
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const reg = await navigator.serviceWorker?.ready;
+      const body = `${info.file}：${data.notes.length} 個音符`;
+      if (reg?.showNotification) await reg.showNotification('VocalMIDI 處理完成', { body, icon: 'icons/icon-192.png', tag: 'vocalmidi-done' });
+      else new Notification('VocalMIDI 處理完成', { body });
+      log('已送出完成通知');
+    }
+  } catch (e) { log(`通知失敗：${e.message}`); }
+}
+
+// ---------- 啟動時：接續未完成的工作，或顯示上次結果 ----------
+async function checkSavedJob() {
+  let job = null;
+  try { job = await latestJob(); } catch (e) { log(`讀取保存的工作失敗：${e.message}`); return; }
+  if (!job) return;
+  const i = job.info || {};
+  if (job.status === 'running') {
+    $('resumeText').textContent = `上次的「${i.file}」還沒處理完（已完成 ${job.done || 0}/${job.total || '?'} 段）。可以從中斷的地方繼續。`;
+    $('resumeGo').textContent = '繼續處理';
+    $('resumeGo').onclick = () => resumeJob(job);
+  } else if (job.status === 'done') {
+    $('resumeText').textContent = `上次處理完成的「${i.file}」結果還在。`;
+    $('resumeGo').textContent = '查看結果';
+    $('resumeGo').onclick = async () => {
+      const result = await getData(`${job.id}:result`);
+      if (!result) { $('resumeText').textContent = '找不到上次的結果。'; return; }
+      $('resume').classList.add('hidden');
+      file = { name: i.file };
+      finish(result, { ...i, restored: true });
+    };
+  } else return;
+  $('resumeDrop').onclick = async () => { await deleteJob(job.id); $('resume').classList.add('hidden'); log('已刪除上次的工作'); };
+  $('resume').classList.remove('hidden');
 }
 
 function stopWorker() {
   clearInterval(watchdog);
+  if (!document.title.startsWith('✅')) document.title = 'VocalMIDI 實測版';
   if (worker) { worker.terminate(); worker = null; }
   keepAwake(false);
   $('start').disabled = !file;
@@ -232,12 +324,15 @@ function finish(data, info) {
   $('work').classList.add('hidden');
   $('result').classList.remove('hidden');
   const t = data.timing;
-  const rtf = t.separateMs / 1000 / info.seconds;
-  const perMin = t.separateMs / info.seconds * 60;
+  const computed = Math.max(1, (t.chunks || 1) - (t.resumedChunks || 0));
+  const fullMs = t.separateMs / computed * (t.chunks || 1);        // 換算成整段都在這次算的時間
+  const rtf = fullMs / 1000 / info.seconds;
+  const perMin = fullMs / info.seconds * 60;
   $('summary').innerHTML = `
     <p class="big">${data.notes.length} 個音符</p>
-    <p>分離 ${info.seconds.toFixed(0)} 秒的音訊花了 <b>${fmt(t.separateMs)}</b>（${info.ep === 'webgpu' ? 'GPU' : 'CPU'}），
-    相當於每 1 分鐘歌曲約 <b>${fmt(perMin)}</b>；一首 4 分鐘的歌估計約 <b>${fmt(perMin * 4)}</b>。</p>`;
+    ${info.restored ? '<p>（上次保存的結果）</p>' : `
+    <p>分離 ${info.seconds.toFixed(0)} 秒的音訊${t.resumedChunks ? `（其中 ${t.resumedChunks} 段是接續上次的）` : ''}，
+    速度相當於每 1 分鐘歌曲約 <b>${fmt(perMin)}</b>（${info.ep === 'webgpu' ? 'GPU' : 'CPU'}）；一首 4 分鐘的歌估計約 <b>${fmt(perMin * 4)}</b>。</p>`}`;
   drawRoll(data, info.seconds);
   $('vocal').src = URL.createObjectURL(new Blob([data.vocalWav], { type: 'audio/wav' }));
   $('music').src = URL.createObjectURL(new Blob([data.musicWav], { type: 'audio/wav' }));
@@ -259,7 +354,7 @@ function report(info, data, error, rtf) {
     t.gpu ? `GPU：${t.gpu}` : null,
     `檔案：${info.file}（${info.sizeMB?.toFixed(1)} MB）　全長 ${info.totalSeconds?.toFixed(1) ?? '-'} 秒　處理 ${info.seconds?.toFixed(1) ?? '-'} 秒`,
     `解碼：${fmt(t.decodeMs)}　載入執行環境：${fmt(t.runtimeMs)}　讀取模型：${fmt(t.modelLoadMs)}（${t.modelMB?.toFixed(1) ?? '-'} MB）　初始化：${fmt(t.sessionMs)}`,
-    `分離：${fmt(t.separateMs)}（${t.chunks ?? '-'} 段，第一段 ${fmt(t.firstChunkMs)}）` + (rtf ? `　即時倍率 ${rtf.toFixed(2)}x` : ''),
+    `分離：${fmt(t.separateMs)}（${t.chunks ?? '-'} 段${t.resumedChunks ? `，接續上次 ${t.resumedChunks} 段` : ''}，第一段 ${fmt(t.firstChunkMs)}）` + (rtf ? `　即時倍率 ${rtf.toFixed(2)}x` : ''),
     t.split ? `　其中 STFT ${fmt(t.split.stft)}　模型 ${fmt(t.split.model)}　iSTFT ${fmt(t.split.istft)}` : null,
     `音高＋轉音符：${fmt(t.analyzeMs)}　WAV 輸出：${fmt(t.encodeMs)}　總計：${fmt(t.wallMs)}`,
     data ? `音符：${data.notes.length}　調音偏移：${(data.tuning * 100).toFixed(1)} cents` : null,
@@ -337,4 +432,5 @@ $('copyReport').addEventListener('click', async () => {
 });
 
 setupServiceWorker().then(environment);
+checkSavedJob();
 if (previousLog) { $('log').textContent = `--- 上次的紀錄（頁面重載前）---\n${previousLog}`; $('log').closest('details').open = true; }

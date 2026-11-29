@@ -1,10 +1,10 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-03fb4ee';
+const VERSION = '0.1.0-bca323b';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
   'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js',
-  'src/midi.js', 'src/wav.js', 'src/mp4audio.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'src/midi.js', 'src/wav.js', 'src/mp4audio.js', 'src/jobstore.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -66,6 +66,15 @@ self.addEventListener('fetch', (event) => {
       if (request.mode === 'navigate' && fallback) return isolate(fallback);
       throw e;
     }
+  })());
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (all.length) return all[0].focus();
+    return self.clients.openWindow('./');
   })());
 });
 

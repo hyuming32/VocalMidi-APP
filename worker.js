@@ -4,6 +4,7 @@ import { analyze } from './src/pitch.js';
 import { transcribe } from './src/transcribe.js';
 import { writeMidi } from './src/midi.js';
 import { encodeWav } from './src/wav.js';
+import { getJob, saveJob, getData, putData, getChunks, putData as putChunk, chunkKey, deletePrefix } from './src/jobstore.js';
 
 const post = (type, data = {}, transfer = []) => self.postMessage({ type, ...data }, transfer);
 const now = () => performance.now();
@@ -66,13 +67,22 @@ async function gpuInfo() {
 
 self.onmessage = async ({ data }) => {
   if (data.type !== 'run') return;
-  const { left, right, rate, backend, modelUrl } = data;
+  const { rate = MODEL_RATE, backend, modelUrl, jobId } = data;
+  let { left, right } = data;
   const dimT = [32, 64, 128, 256].includes(data.dimT) ? data.dimT : 64;
   const timing = {};
   try {
     if (rate !== MODEL_RATE) throw new Error(`取樣率需為 ${MODEL_RATE}`);
     let t = now();
     log(`worker 啟動，跨來源隔離 ${self.crossOriginIsolated}，WebGPU ${'gpu' in navigator}`);
+    const job = jobId ? await getJob(jobId) : null;
+    if (!left) {
+      const input = await getData(`${jobId}:input`);
+      if (!input) throw new Error('找不到上次的輸入音訊，請重新選歌');
+      ({ left, right } = input);
+    }
+    const done = jobId ? await getChunks(jobId) : new Map();
+    if (done.size) log(`接續上次進度：已完成 ${done.size} 段`);
     const ort = await import('./vendor/ort.webgpu.min.mjs');
     log('onnxruntime 載入完成');
     ort.env.wasm.wasmPaths = new URL('./vendor/', self.location.href).href;
@@ -94,18 +104,27 @@ self.onmessage = async ({ data }) => {
     post('backend', { ep, fallback, gpu, threads: ort.env.wasm.numThreads });
 
     t = now();
-    let firstChunkMs = null;
+    let firstChunkMs = null, computed = 0;
     const started = now();
+    const total = sep.core.chunkCount(left.length);
+    if (job) await saveJob({ ...job, status: 'running', total, done: done.size });
     const { vocals, music } = await sep.separate(left, right, {
-      onProgress: (done, total, tm) => {
-        if (done === 1) firstChunkMs = now() - started;
-        post('progress', { stage: 'separate', done, total, elapsed: now() - started });
+      cached: (k) => done.get(k) || null,
+      onChunk: async (k, L, R) => {
+        if (!jobId) return;
+        await putChunk(chunkKey(jobId, k), [L, R]);
+        if (job) await saveJob({ ...job, status: 'running', total, done: k + 1 });
+      },
+      onProgress: (n, tot, tm, fromCache) => {
+        if (!fromCache) { computed++; if (computed === 1) firstChunkMs = now() - started; }
+        post('progress', { stage: 'separate', done: n, total: tot, elapsed: now() - started, computed, resumed: done.size });
         timing.split = tm;
       },
     });
     timing.separateMs = now() - t;
     timing.firstChunkMs = firstChunkMs;
-    timing.chunks = sep.core.chunkCount(left.length);
+    timing.chunks = total;
+    timing.resumedChunks = done.size;
 
     post('progress', { stage: 'analyze', done: 0, total: 1 });
     t = now();
@@ -117,11 +136,17 @@ self.onmessage = async ({ data }) => {
     t = now();
     const vocalWav = encodeWav(vocals, rate), musicWav = encodeWav(music, rate);
     timing.encodeMs = now() - t;
-    if (sep.session.release) await sep.session.release();
-    post('done', {
-      timing, notes, tuning, midi, vocalWav, musicWav,
-      curve: { midi: curve.midi, frameSeconds: 0.01 },
-    }, [midi.buffer, vocalWav.buffer, musicWav.buffer, curve.midi.buffer]);
+    if (sep.session && sep.session.release) await sep.session.release();
+    const result = { timing, notes, tuning, midi, vocalWav, musicWav, curve: { midi: curve.midi, frameSeconds: 0.01 } };
+    if (jobId) {
+      try {
+        await putData(`${jobId}:result`, result);
+        await saveJob({ ...job, status: 'done', total, done: total });
+        await deletePrefix(`${jobId}:chunk:`);
+        await deletePrefix(`${jobId}:input`);
+      } catch (e) { log(`結果存檔失敗：${e.message}`); }
+    }
+    post('done', result, [midi.buffer, vocalWav.buffer, musicWav.buffer, curve.midi.buffer]);
   } catch (e) {
     post('error', { message: String(e && e.message || e), timing });
   }
