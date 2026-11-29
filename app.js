@@ -2,14 +2,20 @@
 import { MODEL_RATE } from './src/separate.js';
 import { isIsoMedia, extractAac } from './src/mp4audio.js';
 import { newJobId, saveJob, putData, getData, latestJob, deleteJob, deleteOtherJobs } from './src/jobstore.js';
+import { NoteEditor, MIN_LENGTH } from './src/editing.js';
+import { writeMidi } from './src/midi.js';
+import { PianoRoll } from './src/roll.js';
+import { Player } from './src/player.js';
 
 const MODEL_URL = 'models/UVR-MDX-NET-Voc_FT.w16d.onnx';
 const VENDOR = ['vendor/ort.webgpu.min.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.wasm'];
 const MAX_SECONDS = 15 * 60;
 const $ = (id) => document.getElementById(id);
 const fmt = (ms) => ms == null ? '-' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} 秒`;
+const fmtClock = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 let file = null, worker = null, wakeLock = null, result = null, lastReport = '';
+let editor = null, roll = null, player = null, saveTimer = null, currentJobId = null;
 const logLines = [], t0 = performance.now();
 function log(message) {
   const line = `${((performance.now() - t0) / 1000).toFixed(1).padStart(6)}s ${message}`;
@@ -318,9 +324,24 @@ function fail(error, info) {
   $('report').textContent = lastReport;
 }
 
-function finish(data, info) {
+async function finish(data, info) {
   stopWorker();
+  player?.dispose();
+  roll?.dispose();
+  clearTimeout(saveTimer);
   result = data;
+  currentJobId = info.jobId || null;
+
+  let initialNotes = data.notes;
+  if (info.restored && currentJobId) {
+    try {
+      const saved = await getData(`${currentJobId}:edits`);
+      if (saved && Array.isArray(saved.notes)) initialNotes = saved.notes;
+    } catch (e) { log(`讀取已編輯音符失敗：${e.message}`); }
+  }
+  editor = new NoteEditor(initialNotes, data.notes);
+  window.__editor = editor;
+
   $('work').classList.add('hidden');
   $('result').classList.remove('hidden');
   const t = data.timing;
@@ -329,16 +350,92 @@ function finish(data, info) {
   const rtf = fullMs / 1000 / info.seconds;
   const perMin = fullMs / info.seconds * 60;
   $('summary').innerHTML = `
-    <p class="big">${data.notes.length} 個音符</p>
+    <p class="big" id="noteCount"></p>
     ${info.restored ? '<p>（上次保存的結果）</p>' : `
     <p>分離 ${info.seconds.toFixed(0)} 秒的音訊${t.resumedChunks ? `（其中 ${t.resumedChunks} 段是接續上次的）` : ''}，
     速度相當於每 1 分鐘歌曲約 <b>${fmt(perMin)}</b>（${info.ep === 'webgpu' ? 'GPU' : 'CPU'}）；一首 4 分鐘的歌估計約 <b>${fmt(perMin * 4)}</b>。</p>`}`;
-  drawRoll(data, info.seconds);
-  $('vocal').src = URL.createObjectURL(new Blob([data.vocalWav], { type: 'audio/wav' }));
-  $('music').src = URL.createObjectURL(new Blob([data.musicWav], { type: 'audio/wav' }));
+  updateSummary();
+
+  const duration = info.seconds || 1;
+  const updateTime = (sec) => { $('timeDisplay').textContent = `${fmtClock(sec)} / ${fmtClock(duration)}`; };
+  updateTime(0);
+
+  player = new Player({
+    vocalWav: data.vocalWav,
+    musicWav: data.musicWav,
+    duration,
+    getNotes: () => editor.notes,
+    onTick: (sec) => {
+      updateTime(sec);
+      roll?.setPlayhead(sec, { autoScroll: player.playing });
+      updateToolbar();
+    },
+    onStateChange: (playing) => { $('playBtn').textContent = playing ? '⏸ 暫停' : '▶ 播放'; },
+  });
+  player.mode = $('playMode').value;
+
+  roll = new PianoRoll($('roll'), {
+    editor,
+    curve: data.curve,
+    duration,
+    onChange: () => updateToolbar(),
+    onPlayheadChange: (sec) => {
+      player.seek(sec);
+      updateTime(sec);
+      updateToolbar();
+    },
+  });
+  window.__roll = roll;
+  updateToolbar();
+
   lastReport = report(info, data, null, rtf);
   $('report').textContent = lastReport;
   environment();
+  if (!info.restored) $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function updateSummary() {
+  const el = $('noteCount');
+  if (!el || !editor) return;
+  el.innerHTML = `${editor.notes.length} 個音符` + (editor.edited ? ' <span class="edited-tag">（已編輯）</span>' : '');
+}
+
+function updateToolbar() {
+  if (!editor || !roll) return;
+  const sel = [...roll.selected].filter((i) => i >= 0 && i < editor.notes.length);
+  const hasSel = sel.length > 0;
+  for (const id of ['semiUp', 'semiDown', 'octUp', 'octDown', 'deleteBtn']) $(id).disabled = !hasSel;
+  $('mergeBtn').disabled = sel.length < 2;
+  let canSplit = false;
+  if (sel.length === 1) {
+    const n = editor.notes[sel[0]];
+    canSplit = n.start + MIN_LENGTH <= roll.playhead && roll.playhead <= n.end - MIN_LENGTH;
+  }
+  $('splitBtn').disabled = !canSplit;
+  $('undoBtn').disabled = !editor.canUndo;
+  $('redoBtn').disabled = !editor.canRedo;
+  $('revertBtn').disabled = !editor.edited;
+  $('multiBtn').classList.toggle('active', roll.multiSelect);
+  $('multiBtn').setAttribute('aria-pressed', String(roll.multiSelect));
+}
+
+function scheduleSave() {
+  if (!currentJobId || !editor) return;
+  clearTimeout(saveTimer);
+  const jobId = currentJobId;
+  const notes = editor.notes;
+  saveTimer = setTimeout(() => {
+    putData(`${jobId}:edits`, { notes, saved: Date.now() }).catch((e) => log(`自動儲存失敗：${e.message}`));
+  }, 500);
+}
+
+function afterEdit(newSel) {
+  if (Array.isArray(newSel)) roll.selected = new Set(newSel);
+  player?.markMidiDirty();
+  roll?.draw();
+  updateSummary();
+  updateToolbar();
+  scheduleSave();
 }
 
 function report(info, data, error, rtf) {
@@ -363,37 +460,6 @@ function report(info, data, error, rtf) {
     '--- 診斷紀錄 ---', ...logLines,
   ];
   return lines.filter(Boolean).join('\n');
-}
-
-function drawRoll(data, seconds) {
-  const canvas = $('roll'), notes = data.notes, curve = data.curve.midi;
-  const pitches = notes.map((n) => n.pitch);
-  const lo = (pitches.length ? Math.min(...pitches) : 55) - 3, hi = (pitches.length ? Math.max(...pitches) : 79) + 3;
-  const pxPerSec = 60, cssW = Math.min(15000, Math.max(canvas.parentElement.clientWidth, seconds * pxPerSec)), cssH = 220;
-  const dpr = Math.min(2, devicePixelRatio || 1);
-  canvas.style.width = `${cssW}px`; canvas.style.height = `${cssH}px`;
-  canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
-  const g = canvas.getContext('2d');
-  g.scale(dpr, dpr);
-  const x = (s) => s / seconds * cssW, y = (p) => cssH - (p - lo) / (hi - lo) * cssH;
-  g.fillStyle = '#0f172a'; g.fillRect(0, 0, cssW, cssH);
-  g.strokeStyle = 'rgba(255,255,255,.07)';
-  for (let p = Math.ceil(lo); p <= hi; p++) { if (p % 12 === 0) g.strokeStyle = 'rgba(255,255,255,.25)'; else g.strokeStyle = 'rgba(255,255,255,.06)'; g.beginPath(); g.moveTo(0, y(p)); g.lineTo(cssW, y(p)); g.stroke(); }
-  g.fillStyle = 'rgba(255,255,255,.4)'; g.font = '10px sans-serif';
-  for (let s = 0; s < seconds; s += 10) g.fillText(`${s}s`, x(s) + 2, 10);
-  const h = cssH / (hi - lo);
-  g.fillStyle = '#3b82f6';
-  for (const n of notes) g.fillRect(x(n.start), y(n.pitch + 0.5), Math.max(1, x(n.end) - x(n.start)), h);
-  g.strokeStyle = '#f59e0b'; g.lineWidth = 1.2; g.beginPath();
-  let pen = false;
-  for (let i = 0; i < curve.length; i++) {
-    const m = curve[i];
-    if (!Number.isFinite(m)) { pen = false; continue; }
-    const px = x(i * data.curve.frameSeconds), py = y(m);
-    if (pen) g.lineTo(px, py); else g.moveTo(px, py);
-    pen = true;
-  }
-  g.stroke();
 }
 
 // ---------- 存檔／分享 ----------
@@ -422,7 +488,34 @@ $('copyLog').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(textOut); $('copyLog').textContent = '已複製'; } catch { /* 手動選取 */ }
   setTimeout(() => { $('copyLog').textContent = '複製診斷紀錄'; }, 2000);
 });
-$('saveMidi').addEventListener('click', () => result && save(result.midi, `${stem()}_melody.mid`, 'audio/midi'));
+$('playBtn').addEventListener('click', () => player && roll && player.toggle(roll.playhead));
+$('playMode').addEventListener('change', () => player?.setMode($('playMode').value));
+$('multiBtn').addEventListener('click', () => { if (!roll) return; roll.multiSelect = !roll.multiSelect; updateToolbar(); });
+$('semiUp').addEventListener('click', () => { if (!editor || !roll) return; const r = editor.transpose([...roll.selected], 1); if (r) afterEdit(r); });
+$('semiDown').addEventListener('click', () => { if (!editor || !roll) return; const r = editor.transpose([...roll.selected], -1); if (r) afterEdit(r); });
+$('octUp').addEventListener('click', () => { if (!editor || !roll) return; const r = editor.transpose([...roll.selected], 12); if (r) afterEdit(r); });
+$('octDown').addEventListener('click', () => { if (!editor || !roll) return; const r = editor.transpose([...roll.selected], -12); if (r) afterEdit(r); });
+$('splitBtn').addEventListener('click', () => {
+  if (!editor || !roll || roll.selected.size !== 1) return;
+  const [idx] = [...roll.selected];
+  const r = editor.split(idx, roll.playhead);
+  if (r) afterEdit([r[1]]);
+});
+$('mergeBtn').addEventListener('click', () => { if (!editor || !roll) return; const r = editor.merge([...roll.selected]); if (r) afterEdit(r); });
+$('deleteBtn').addEventListener('click', () => { if (!editor || !roll) return; const r = editor.delete([...roll.selected]); if (r) afterEdit(r); });
+$('undoBtn').addEventListener('click', () => { if (editor?.undo()) { roll.clearSelection(); afterEdit(); } });
+$('redoBtn').addEventListener('click', () => { if (editor?.redo()) { roll.clearSelection(); afterEdit(); } });
+$('revertBtn').addEventListener('click', () => {
+  if (editor?.edited && confirm('確定要還原全部編輯嗎？')) {
+    if (editor.revert()) { roll.clearSelection(); afterEdit(); }
+  }
+});
+
+$('saveMidi').addEventListener('click', () => {
+  if (!result) return;
+  const bytes = editor ? writeMidi(editor.notes, { name: stem() }) : result.midi;
+  save(bytes, `${stem()}_melody.mid`, 'audio/midi');
+});
 $('saveVocal').addEventListener('click', () => result && save(result.vocalWav, `${stem()}_vocal.wav`, 'audio/wav'));
 $('saveMusic').addEventListener('click', () => result && save(result.musicWav, `${stem()}_music.wav`, 'audio/wav'));
 $('copyReport').addEventListener('click', async () => {

@@ -21,7 +21,15 @@ button:disabled { opacity: .45; }
 progress { width: 100%; height: 14px; }
 .stage { font-weight: 600; margin-bottom: 8px; }
 pre { white-space: pre-wrap; word-break: break-all; font-size: .75rem; background: rgba(127,127,127,.1); padding: 10px; border-radius: 8px; }
-.roll-wrap { overflow-x: auto; border-radius: 8px; background: #0f172a; -webkit-overflow-scrolling: touch; }
+.roll-wrap { overflow: hidden; border-radius: 8px; background: #0f172a; }
 canvas { display: block; }
-audio { width: 100%; }
+#roll { width: 100%; height: 45vh; height: 45dvh; min-height: 220px; max-height: 480px; touch-action: none; }
+.play-bar { display: flex; align-items: center; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+#playBtn { width: auto; min-height: 44px; padding: 8px 16px; flex: 0 0 auto; }
+#playMode { min-height: 44px; flex: 1 1 110px; }
+.time-display { font-variant-numeric: tabular-nums; font-size: .9rem; color: var(--muted); margin-left: auto; }
+.edit-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.edit-bar button { width: auto; min-height: 44px; padding: 8px 12px; font-size: .9rem; flex: 1 1 auto; }
+#multiBtn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
 .big { font-size: 1.6rem; font-weight: 700; }
+.edited-tag { font-size: .95rem; font-weight: 500; color: var(--accent); }

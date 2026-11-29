@@ -75,10 +75,30 @@
   <section class="card hidden" id="result">
     <h2>3. 結果</h2>
     <div id="summary"></div>
-    <div class="roll-wrap"><canvas id="roll" height="220"></canvas></div>
-    <div class="row players">
-      <label>人聲<audio id="vocal" controls preload="none"></audio></label>
-      <label>伴奏<audio id="music" controls preload="none"></audio></label>
+    <div class="play-bar">
+      <button id="playBtn" type="button">▶ 播放</button>
+      <select id="playMode" aria-label="播放模式">
+        <option value="original">原曲</option>
+        <option value="vocal">人聲</option>
+        <option value="music">伴奏</option>
+        <option value="midi">MIDI</option>
+        <option value="vocal+midi">人聲+MIDI</option>
+      </select>
+      <span id="timeDisplay" class="time-display">0:00 / 0:00</span>
+    </div>
+    <div class="roll-wrap"><canvas id="roll"></canvas></div>
+    <div class="edit-bar">
+      <button id="multiBtn" type="button" class="secondary" aria-pressed="false">多選</button>
+      <button id="semiUp" type="button" class="secondary" disabled>▲半音</button>
+      <button id="semiDown" type="button" class="secondary" disabled>▼半音</button>
+      <button id="octUp" type="button" class="secondary" disabled>▲八度</button>
+      <button id="octDown" type="button" class="secondary" disabled>▼八度</button>
+      <button id="splitBtn" type="button" class="secondary" disabled>在播放線切開</button>
+      <button id="mergeBtn" type="button" class="secondary" disabled>合併</button>
+      <button id="deleteBtn" type="button" class="secondary" disabled>刪除</button>
+      <button id="undoBtn" type="button" class="secondary" disabled>復原</button>
+      <button id="redoBtn" type="button" class="secondary" disabled>重做</button>
+      <button id="revertBtn" type="button" class="secondary" disabled>還原全部</button>
     </div>
     <div class="row buttons">
       <button id="saveMidi">匯出 MIDI</button>
