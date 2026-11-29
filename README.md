@@ -8,3 +8,5 @@ https://hyuming32.github.io/vocalmidi-app/
 
 - 分離模型：UVR-MDX-NET-Voc_FT（UVR 團隊，MIT 授權，見 `models/LICENSE.txt`）
 - 推論引擎：onnxruntime-web（MIT 授權）
+
+發佈方式：Settings → Pages → Deploy from a branch（main / root）。
