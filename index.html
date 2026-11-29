@@ -33,6 +33,15 @@
           <option value="wasm">只用 CPU（WASM）</option>
         </select>
       </label>
+      <label>分段大小（越小越省記憶體）
+        <select id="segment">
+          <option value="auto">自動（手機 64、電腦 256）</option>
+          <option value="256">256（品質最好，約 1 GB 記憶體）</option>
+          <option value="128">128（約 0.5 GB）</option>
+          <option value="64">64（約 0.4 GB）</option>
+          <option value="32">32（約 0.3 GB）</option>
+        </select>
+      </label>
       <label>長度
         <select id="limit">
           <option value="30">只測前 30 秒</option>
@@ -72,6 +81,14 @@
     <button id="copyReport" class="secondary">複製報告</button>
   </section>
 </main>
+
+<section class="card">
+  <details>
+    <summary>診斷紀錄</summary>
+    <pre id="log"></pre>
+    <button id="copyLog" class="secondary">複製診斷紀錄</button>
+  </details>
+</section>
 
 <footer>
   分離模型：UVR-MDX-NET-Voc_FT（UVR 團隊，MIT 授權）。第一次使用需下載約 60 MB，之後可離線使用。

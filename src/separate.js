@@ -122,10 +122,10 @@ export class MDXCore {
 }
 
 /** 建立分離器。ort：onnxruntime 模組；modelData：ArrayBuffer 或路徑。 */
-export async function createSeparator(ort, modelData, { preset = PRESETS['uvr-mdx-net-voc_ft'], sessionOptions = {} } = {}) {
+export async function createSeparator(ort, modelData, { preset = PRESETS['uvr-mdx-net-voc_ft'], sessionOptions = {}, dimT = 256 } = {}) {
   const session = await ort.InferenceSession.create(modelData, sessionOptions);
   const inputName = session.inputNames[0], outputName = session.outputNames[0];
-  const dimF = 3072, dimT = 256;
+  const dimF = 3072;
   const model = async (spec) => {
     const tensor = new ort.Tensor('float32', spec, [1, 4, dimF, dimT]);
     const result = await session.run({ [inputName]: tensor });

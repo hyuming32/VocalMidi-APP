@@ -112,7 +112,11 @@ export async function isIsoMedia(file) {
   return h.length >= 8 && ['ftyp', 'moov', 'mdat', 'wide', 'free'].includes(text(h, 4));
 }
 
-/** 回傳 { aac: ADTS 格式的 AAC（Uint8Array）, skipSeconds: 解碼後開頭要剪掉的秒數 }。 */
+/**
+ * 回傳 { m4a, aac, skipSeconds }：
+ * m4a 為只含聲音軌的 M4A（保留原本的編輯清單，解碼器自己會剪掉編碼延遲）；
+ * aac 為 ADTS 串流（備用，解碼後需自行剪掉 skipSeconds）。
+ */
 export async function extractAac(file, onProgress) {
   const top = await topBoxes(file);
   if (!top.moov) throw new Error('找不到影片的 moov（檔案可能不完整）');
@@ -146,21 +150,73 @@ export async function extractAac(file, onProgress) {
         if (mediaTime >= 0) { skipSeconds = mediaTime / timescale; break; }    // −1＝空白段，略過
       }
     }
-    found = { config: audioSpecificConfig(b, esds), table: sampleTable(b, stbl), skipSeconds };
+    const stco = child(b, stbl, 'stco') || child(b, stbl, 'co64');
+    const mvhd = children(b, moov.body, moov.end).find((c) => c.type === 'mvhd');
+    found = { config: audioSpecificConfig(b, esds), table: sampleTable(b, stbl), skipSeconds, trak, stco, mvhd };
     break;
   }
   if (!found) throw new Error('影片裡沒有聲音軌');
   if (found.error) throw new Error(found.error);
-  const { config, table: { sizes, chunks }, skipSeconds } = found;
-  let total = 0;
-  for (const s of sizes) total += s + 7;
-  const out = new Uint8Array(total);
-  const profile = config.objectType - 1;
-  let o = 0, done = 0;
+  const { config, table: { sizes, chunks }, skipSeconds, trak, stco, mvhd } = found;
+  // 先讀出每個 chunk 的樣本（只讀聲音資料）。
+  const pieces = [];
+  let dataLen = 0, done = 0;
   for (const ch of chunks) {
     let len = 0;
     for (let i = 0; i < ch.count; i++) len += sizes[ch.first + i];
-    const data = await readRange(file, ch.offset, ch.offset + len);
+    pieces.push(await readRange(file, ch.offset, ch.offset + len));
+    dataLen += len; done += ch.count;
+    if (onProgress) onProgress(done, sizes.length);
+  }
+  return { m4a: buildM4a(b, trak, stco, mvhd, pieces, dataLen), aac: buildAdts(config, sizes, chunks, pieces), skipSeconds };
+}
+
+function box(type, ...parts) {
+  let len = 8;
+  for (const p of parts) len += p.length;
+  const out = new Uint8Array(len), v = new DataView(out.buffer);
+  v.setUint32(0, len);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  let o = 8;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+function buildM4a(b, trak, stco, mvhd, pieces, dataLen) {
+  const ascii = (t) => Uint8Array.from(t, (c) => c.charCodeAt(0));
+  const ftyp = box('ftyp', ascii('M4A '), new Uint8Array(4), ascii('M4A mp42isom'));
+  const trakBytes = b.slice(trak.start, trak.end);
+  const moov = box('moov', b.subarray(mvhd.start, mvhd.end), trakBytes);
+  if (dataLen + 8 > 0xffffffff) throw new Error('聲音資料過大');
+  // 改寫 chunk 位置：依序放在新的 mdat 裡。
+  const v = new DataView(moov.buffer);
+  const base = 8 + mvhd.end - mvhd.start;               // trak 在 moov 中的位置
+  const entries = (stco.start - trak.start) + base + (stco.body - stco.start);
+  let offset = ftyp.length + moov.length + 8;
+  for (let i = 0; i < pieces.length; i++) {
+    if (stco.type === 'co64') {
+      v.setUint32(entries + 8 + 8 * i, Math.floor(offset / 4294967296));
+      v.setUint32(entries + 12 + 8 * i, offset >>> 0);
+    } else v.setUint32(entries + 8 + 4 * i, offset);
+    offset += pieces[i].length;
+  }
+  const mdat = new Uint8Array(8 + dataLen);
+  new DataView(mdat.buffer).setUint32(0, mdat.length);
+  mdat.set(ascii('mdat'), 4);
+  let o = 8;
+  for (const p of pieces) { mdat.set(p, o); o += p.length; }
+  const out = new Uint8Array(ftyp.length + moov.length + mdat.length);
+  out.set(ftyp, 0); out.set(moov, ftyp.length); out.set(mdat, ftyp.length + moov.length);
+  return out;
+}
+
+function buildAdts(config, sizes, chunks, pieces) {
+  let total = 0;
+  for (const s of sizes) total += s + 7;
+  const out = new Uint8Array(total), profile = config.objectType - 1;
+  let o = 0;
+  chunks.forEach((ch, k) => {
+    const data = pieces[k];
     let p = 0;
     for (let i = 0; i < ch.count; i++) {
       const size = sizes[ch.first + i], frame = size + 7;
@@ -173,8 +229,6 @@ export async function extractAac(file, onProgress) {
       out.set(data.subarray(p, p + size), o + 7);
       o += frame; p += size;
     }
-    done += ch.count;
-    if (onProgress) onProgress(done, sizes.length);
-  }
-  return { aac: out.subarray(0, o), skipSeconds };
+  });
+  return out.subarray(0, o);
 }
