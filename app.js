@@ -30,6 +30,9 @@ async function setupServiceWorker() {
 
 async function environment() {
   const parts = [];
+  if (/\bLine\/|FBAN|FBAV|Instagram|MicroMessenger/i.test(navigator.userAgent)) {
+    parts.push('⚠️ 你正在 App 內建的瀏覽器裡（例如 LINE）：速度較慢、無法離線。請用右上角選單「用 Safari／Chrome 開啟」');
+  }
   parts.push('gpu' in navigator ? 'WebGPU：有' : 'WebGPU：無（只能用 CPU）');
   parts.push(`跨來源隔離：${crossOriginIsolated ? '是（多執行緒）' : '否（單執行緒）'}`);
   parts.push(`CPU 核心：${navigator.hardwareConcurrency || '?'}`);
