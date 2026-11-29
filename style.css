@@ -1,0 +1,27 @@
+:root { --bg:#f5f6fa; --card:#fff; --ink:#1d2433; --muted:#667085; --accent:#2f6fed; --note:#3b82f6; --curve:#f59e0b; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111522; --card:#1b2132; --ink:#e7eaf2; --muted:#98a2b3; --accent:#5b8cff; } }
+* { box-sizing: border-box; }
+body { margin:0; font:16px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; background:var(--bg); color:var(--ink);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+header, main, footer { max-width: 720px; margin: 0 auto; padding: 0 16px; }
+h1 { font-size: 1.4rem; margin: 18px 0 4px; } h1 small { font-size: .8rem; color: var(--muted); font-weight: normal; }
+h2 { font-size: 1.1rem; margin: 0 0 12px; } h3 { font-size: 1rem; margin: 18px 0 6px; }
+.sub, .hint, footer { color: var(--muted); font-size: .85rem; }
+.card { background: var(--card); border-radius: 14px; padding: 16px; margin: 14px 0; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.hidden { display: none; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.row label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); flex: 1 1 140px; }
+select, button { font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid #c9cfdb; background: var(--card); color: var(--ink); }
+button { background: var(--accent); color: #fff; border: none; width: 100%; font-weight: 600; min-height: 46px; }
+button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+button:disabled { opacity: .45; }
+.buttons button { flex: 1 1 140px; width: auto; }
+.file { display: block; border: 2px dashed #c9cfdb; border-radius: 12px; padding: 18px; text-align: center; cursor: pointer; }
+.file input { display: none; }
+progress { width: 100%; height: 14px; }
+.stage { font-weight: 600; margin-bottom: 8px; }
+pre { white-space: pre-wrap; word-break: break-all; font-size: .75rem; background: rgba(127,127,127,.1); padding: 10px; border-radius: 8px; }
+.roll-wrap { overflow-x: auto; border-radius: 8px; background: #0f172a; -webkit-overflow-scrolling: touch; }
+canvas { display: block; }
+audio { width: 100%; }
+.big { font-size: 1.6rem; font-weight: 700; }
