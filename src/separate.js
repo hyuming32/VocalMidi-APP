@@ -122,21 +122,36 @@ export class MDXCore {
 }
 
 /** 建立分離器。ort：onnxruntime 模組；modelData：ArrayBuffer 或路徑。 */
-export async function createSeparator(ort, modelData, { preset = PRESETS['uvr-mdx-net-voc_ft'], sessionOptions = {}, dimT = 256 } = {}) {
-  const session = await ort.InferenceSession.create(modelData, sessionOptions);
+export async function createSeparator(ort, modelData, { preset = PRESETS['uvr-mdx-net-voc_ft'], sessionOptions = {}, dimT = 256,
+  recycleFrames = 0, log = () => {} } = {}) {
+  // recycleFrames > 0：每處理這麼多時間幀就重建 session，釋放推論引擎累積的記憶體（iOS WebGPU 會越用越多）。
+  let session = await ort.InferenceSession.create(modelData, sessionOptions);
   const inputName = session.inputNames[0], outputName = session.outputNames[0];
   const dimF = 3072;
+  let frames = 0;
   const model = async (spec) => {
+    if (recycleFrames && frames >= recycleFrames) {
+      const t = performance.now();
+      await session.release();
+      session = null;
+      await new Promise((r) => setTimeout(r, 50));          // 讓瀏覽器有機會回收
+      session = await ort.InferenceSession.create(modelData, sessionOptions);
+      log(`重建推論 session（${Math.round(performance.now() - t)} ms）`);
+      frames = 0;
+    }
+    frames += dimT;
     const tensor = new ort.Tensor('float32', spec, [1, 4, dimF, dimT]);
     const result = await session.run({ [inputName]: tensor });
     const out = result[outputName];
-    const data = out.data instanceof Float32Array ? out.data : Float32Array.from(out.data);
+    const data = out.data instanceof Float32Array ? Float32Array.from(out.data) : Float32Array.from(out.data);
     if (out.dispose) out.dispose();
+    if (tensor.dispose) tensor.dispose();
     return data;
   };
   const core = new MDXCore(model, { nFft: preset.nFft, dimF, dimT, compensate: preset.compensate });
   return {
-    core, session,
+    core,
+    get session() { return session; },
     /** 回傳 { vocals: [L, R], music: [L, R] } */
     async separate(left, right, opts) {
       const [pl, pr] = await core.primary(left, right, opts);

@@ -40,7 +40,8 @@ async function makeSession(ort, model, backend, dimT) {
     try {
       log(`建立推論 session：${ep}，執行緒 ${ort.env.wasm.numThreads}`);
       const sep = await createSeparator(ort, model, {
-        preset: PRESETS['uvr-mdx-net-voc_ft'], dimT,
+        preset: PRESETS['uvr-mdx-net-voc_ft'], dimT, log,
+        recycleFrames: ep === 'webgpu' ? 128 : 0,
         // 關掉記憶體池與預先配置，降低尖峰記憶體（手機分頁上限約 1 GB）。
         sessionOptions: { executionProviders: [ep], graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false },
       });
