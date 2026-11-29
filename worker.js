@@ -65,7 +65,8 @@ async function gpuInfo() {
 
 self.onmessage = async ({ data }) => {
   if (data.type !== 'run') return;
-  const { left, right, rate, backend, modelUrl, dimT = 256 } = data;
+  const { left, right, rate, backend, modelUrl } = data;
+  const dimT = [32, 64, 128, 256].includes(data.dimT) ? data.dimT : 64;
   const timing = {};
   try {
     if (rate !== MODEL_RATE) throw new Error(`取樣率需為 ${MODEL_RATE}`);

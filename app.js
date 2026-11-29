@@ -189,7 +189,9 @@ async function start() {
       }
     };
     const mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-    info.dimT = $('segment').value === 'auto' ? (mobile ? 64 : 256) : Number($('segment').value);
+    const chosen = Number($('segment')?.value);
+    info.dimT = [32, 64, 128, 256].includes(chosen) ? chosen : (mobile ? 64 : 256);   // 'auto' 或讀不到時用預設
+    log(`分段選項值：${JSON.stringify($('segment')?.value)}`);
     log(`分段大小 ${info.dimT}`);
     worker.postMessage({ type: 'run', left, right, rate: MODEL_RATE, backend: info.backendRequest, dimT: info.dimT, modelUrl: new URL(MODEL_URL, location.href).href },
       [left.buffer, right.buffer]);
