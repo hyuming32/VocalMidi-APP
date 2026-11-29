@@ -50,27 +50,54 @@ function descriptor(b, pos) {
   return { tag, start: pos, end: pos + len };
 }
 
-function audioSpecificConfig(b, esds) {
-  // esds：version/flags(4) → ES_Descriptor(0x03) → DecoderConfig(0x04) → DecoderSpecificInfo(0x05)
-  let d = descriptor(b, esds.body + 4);
-  if (d.tag !== 0x03) throw new Error('esds 格式不正確');
-  let pos = d.start + 2;
-  const flags = b[pos++];
-  if (flags & 0x80) pos += 2;
-  if (flags & 0x40) pos += 1 + b[pos];
-  if (flags & 0x20) pos += 2;
-  d = descriptor(b, pos);
-  if (d.tag !== 0x04) throw new Error('esds 缺少 DecoderConfig');
-  const objectTypeIndication = b[d.start];
-  if (objectTypeIndication !== 0x40 && objectTypeIndication !== 0x67) throw new Error('聲音軌不是 AAC');
-  const s = descriptor(b, d.start + 13);
-  if (s.tag !== 0x05) throw new Error('esds 缺少 AudioSpecificConfig');
-  const a = b[s.start], c = b[s.start + 1];
-  let objectType = a >> 3, freqIndex = ((a & 7) << 1) | (c >> 7);
-  const channels = (c >> 3) & 15;
-  if (objectType === 5 || objectType === 29) objectType = 2;     // HE-AAC：以 AAC-LC 標頭，解碼器自行偵測 SBR
-  if (freqIndex === 15) throw new Error('不支援的取樣率設定');
-  return { objectType, freqIndex, channels };
+const RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+
+/** 從 esds 取出 AudioSpecificConfig；找不到時依 sample entry 的取樣率與聲道數推定（AAC-LC）。 */
+function audioSpecificConfig(b, esds, entryInfo) {
+  let asc = null;
+  if (esds) try {
+    // esds：version/flags(4) → ES_Descriptor(0x03) → DecoderConfig(0x04) → DecoderSpecificInfo(0x05)
+    // 有些檔案沒有包 ES_Descriptor，或描述子之間有其他欄位，所以逐一掃描找 0x04、0x05。
+    const end = esds.end;
+    const scan = (from, to, tag) => {
+      for (let pos = from; pos < to - 1;) {
+        const d = descriptor(b, pos);
+        if (d.end > to || d.end <= pos) return null;
+        if (d.tag === tag) return d;
+        pos = d.end;
+      }
+      return null;
+    };
+    let pos = esds.body + 4, cfg = null;
+    const es = descriptor(b, pos);
+    if (es.tag === 0x03) {
+      let p = es.start + 2;
+      const flags = b[p++];
+      if (flags & 0x80) p += 2;
+      if (flags & 0x40) p += 1 + b[p];
+      if (flags & 0x20) p += 2;
+      cfg = scan(p, Math.min(es.end, end), 0x04);
+    } else if (es.tag === 0x04) cfg = es;
+    if (cfg) {
+      const oti = b[cfg.start];
+      if (oti !== 0x40 && oti !== 0x66 && oti !== 0x67 && oti !== 0x68) throw new Error(`聲音軌不是 AAC（類型 0x${oti.toString(16)}）`);
+      const dsi = scan(cfg.start + 13, Math.min(cfg.end, end), 0x05);
+      if (dsi && dsi.end - dsi.start >= 2) {
+        const a = b[dsi.start], c = b[dsi.start + 1];
+        asc = { objectType: a >> 3, freqIndex: ((a & 7) << 1) | (c >> 7), channels: (c >> 3) & 15 };
+      }
+    }
+  } catch (e) {
+    if (/不是 AAC/.test(e.message)) throw e;
+  }
+  if (!asc || asc.freqIndex === 15 || asc.channels === 0) {
+    const idx = RATES.indexOf(entryInfo.rate);
+    if (idx < 0) throw new Error(`找不到 AAC 設定，且取樣率 ${entryInfo.rate} 無法推定`);
+    asc = { objectType: 2, freqIndex: idx, channels: Math.min(7, entryInfo.channels || 2), guessed: true };
+  }
+  if (asc.objectType === 5 || asc.objectType === 29) asc.objectType = 2;     // HE-AAC：以 AAC-LC 標頭，解碼器自行偵測 SBR
+  if (asc.objectType < 1 || asc.objectType > 4) asc.objectType = 2;
+  return asc;
 }
 
 function u32(b, o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0; }
@@ -138,7 +165,7 @@ export async function extractAac(file, onProgress) {
     const skip = 28 + (version === 1 ? 16 : version === 2 ? 36 : 0);
     const esds = children(b, entry.body + skip, entry.end).find((c) => c.type === 'esds')
       || children(b, entry.body + skip, entry.end).flatMap((c) => c.type === 'wave' ? children(b, c.body, c.end) : []).find((c) => c.type === 'esds');
-    if (!esds) { found = found || { error: '找不到 AAC 設定（esds）' }; continue; }
+
     // 編輯清單的起點（AAC 編碼器延遲，通常 1024 樣本）：解碼後要剪掉。
     let skipSeconds = 0;
     const mdhd = child(b, mdia, 'mdhd'), edts = child(b, trak, 'edts'), elst = edts && child(b, edts, 'elst');
@@ -152,7 +179,8 @@ export async function extractAac(file, onProgress) {
     }
     const stco = child(b, stbl, 'stco') || child(b, stbl, 'co64');
     const mvhd = children(b, moov.body, moov.end).find((c) => c.type === 'mvhd');
-    found = { config: audioSpecificConfig(b, esds), table: sampleTable(b, stbl), skipSeconds, trak, stco, mvhd };
+    const entryInfo = { channels: (b[entry.body + 16] << 8) | b[entry.body + 17], rate: ((b[entry.body + 24] << 8) | b[entry.body + 25]) };
+    found = { config: audioSpecificConfig(b, esds, entryInfo), table: sampleTable(b, stbl), skipSeconds, trak, stco, mvhd };
     break;
   }
   if (!found) throw new Error('影片裡沒有聲音軌');
