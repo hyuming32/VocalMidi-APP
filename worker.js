@@ -11,17 +11,21 @@ const now = () => performance.now();
 async function fetchModel(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`模型下載失敗（HTTP ${res.status}）`);
+  // Content-Length 可能是壓縮後的大小（伺服器用 gzip 傳送），只拿來估進度，不能拿來配置緩衝區。
   const total = Number(res.headers.get('Content-Length')) || 0;
-  if (!res.body || !total) return new Uint8Array(await res.arrayBuffer());
-  const reader = res.body.getReader(), buf = new Uint8Array(total);
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader(), parts = [];
   let got = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    buf.set(value, got); got += value.length;
-    post('progress', { stage: 'model', done: got, total });
+    parts.push(value); got += value.length;
+    post('progress', { stage: 'model', done: got, total: Math.max(total, got) });
   }
-  return buf.subarray(0, got);
+  const buf = new Uint8Array(got);
+  let o = 0;
+  for (const p of parts) { buf.set(p, o); o += p.length; }
+  return buf;
 }
 
 async function makeSession(ort, model, backend) {
