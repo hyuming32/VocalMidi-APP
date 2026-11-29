@@ -14,9 +14,16 @@ function log(message) {
   const line = `${((performance.now() - t0) / 1000).toFixed(1).padStart(6)}s ${message}`;
   logLines.push(line);
   if (logLines.length > 300) logLines.shift();
+  try { localStorage.setItem('vocalmidi-log', JSON.stringify(logLines.slice(-150))); } catch { /* 空間不足 */ }
   const el = $('log');
-  if (el) { el.textContent = logLines.join('\n'); el.scrollTop = el.scrollHeight; }
+  if (el) { el.textContent = (previousLog ? `--- 上次的紀錄（頁面重載前）---\n${previousLog}\n--- 這次 ---\n` : '') + logLines.join('\n'); el.scrollTop = el.scrollHeight; }
 }
+// 分頁因記憶體不足被重載時，保留上次的紀錄，方便回報。
+let previousLog = '';
+try {
+  const saved = JSON.parse(localStorage.getItem('vocalmidi-log') || '[]');
+  if (saved.length && !saved[saved.length - 1].includes('done') && !saved[saved.length - 1].includes('失敗')) previousLog = saved.join('\n');
+} catch { /* 無 */ }
 addEventListener('error', (e) => log(`錯誤：${e.message}`));
 addEventListener('unhandledrejection', (e) => log(`未處理錯誤：${e.reason && e.reason.message || e.reason}`));
 let lastProgress = 0, watchdog = null, lastStage = null;
@@ -311,7 +318,8 @@ $('file').addEventListener('change', (e) => {
 $('start').addEventListener('click', start);
 $('stop').addEventListener('click', () => { log('使用者停止'); stopWorker(); $('work').classList.add('hidden'); });
 $('copyLog').addEventListener('click', async () => {
-  const textOut = [`VocalMIDI ${$('version').textContent}`, navigator.userAgent, `跨來源隔離：${crossOriginIsolated}`, ...logLines].join('\n');
+  const textOut = [`VocalMIDI ${$('version').textContent}`, navigator.userAgent, `跨來源隔離：${crossOriginIsolated}`,
+    ...(previousLog ? ['--- 上次的紀錄（頁面重載前）---', previousLog, '--- 這次 ---'] : []), ...logLines].join('\n');
   try { await navigator.clipboard.writeText(textOut); $('copyLog').textContent = '已複製'; } catch { /* 手動選取 */ }
   setTimeout(() => { $('copyLog').textContent = '複製診斷紀錄'; }, 2000);
 });
@@ -325,3 +333,4 @@ $('copyReport').addEventListener('click', async () => {
 });
 
 setupServiceWorker().then(environment);
+if (previousLog) { $('log').textContent = `--- 上次的紀錄（頁面重載前）---\n${previousLog}`; $('log').closest('details').open = true; }
