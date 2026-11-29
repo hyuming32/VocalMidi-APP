@@ -1,5 +1,6 @@
 // 手機實測版介面：選歌 → 解碼 → 交給 worker 處理 → 顯示結果與實測報告。
 import { MODEL_RATE } from './src/separate.js';
+import { isIsoMedia, extractAac } from './src/mp4audio.js';
 
 const MODEL_URL = 'models/UVR-MDX-NET-Voc_FT.w16.onnx';
 const VENDOR = ['vendor/ort.webgpu.min.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.wasm'];
@@ -15,6 +16,12 @@ async function setupServiceWorker() {
   try {
     const reg = await navigator.serviceWorker.register('sw.js');
     // 第一次安裝後，頁面要由 service worker 接手才會有跨來源隔離（多執行緒），重新載入一次。
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      const last = Number(sessionStorage.getItem('updated') || 0);
+      if (hadController && Date.now() - last > 10000) { sessionStorage.setItem('updated', String(Date.now())); location.reload(); }
+    });
+    reg.update().catch(() => {});
     if (!navigator.serviceWorker.controller) {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); }
@@ -47,19 +54,54 @@ async function environment() {
 }
 
 // ---------- 解碼 ----------
-async function decode(f, limitSeconds) {
-  const buf = await f.arrayBuffer();
+function decodeBytes(buf) {
   const ctx = new OfflineAudioContext(2, MODEL_RATE, MODEL_RATE);
-  const audio = await new Promise((ok, fail) => {
-    const p = ctx.decodeAudioData(buf, ok, (e) => fail(e || new Error('無法解碼這個檔案')));
+  return new Promise((ok, fail) => {
+    const p = ctx.decodeAudioData(buf, ok, (e) => fail(e || new Error('無法解碼')));
     if (p && p.catch) p.catch(fail);
   });
+}
+
+const VIDEO = /\.(mp4|m4v|mov|3gp)$/i;
+
+async function decodeVideo(f) {
+  const { aac, skipSeconds } = await extractAac(f);
+  const audio = await decodeBytes(aac.buffer.slice(aac.byteOffset, aac.byteOffset + aac.byteLength));
+  return { audio, skip: Math.round(skipSeconds * MODEL_RATE) };
+}
+
+async function decode(f, limitSeconds) {
+  let audio = null, firstError = null, skip = 0;
+  // 影片：先只取出聲音軌（不必把整部影片讀進記憶體），失敗再整檔交給瀏覽器解碼。
+  const iso = await isIsoMedia(f).catch(() => false);
+  if (iso && VIDEO.test(f.name)) {
+    try {
+      $('stage').textContent = '從影片取出聲音…';
+      ({ audio, skip } = await decodeVideo(f));
+    } catch (e) { firstError = e; }
+  }
+  if (!audio) {
+    try {
+      audio = await decodeBytes(await f.arrayBuffer());
+    } catch (e) {
+      if (iso && !firstError) {
+        try {
+          ({ audio, skip } = await decodeVideo(f));
+        } catch (e2) { firstError = e2; }
+      }
+      if (!audio) {
+        const why = firstError ? `（${firstError.message}）` : '';
+        throw new Error(`無法讀取這個檔案的聲音${why}。可用 MP3、M4A、WAV、AAC，或聲音為 AAC 的 MP4／MOV 影片。`);
+      }
+    }
+  }
   if (audio.sampleRate !== MODEL_RATE) throw new Error(`解碼後取樣率為 ${audio.sampleRate}`);
-  const total = audio.duration;
+  skip = Math.min(skip, audio.length);
+  const total = (audio.length - skip) / MODEL_RATE;
   const seconds = Math.min(total, limitSeconds || MAX_SECONDS, MAX_SECONDS);
   const n = Math.floor(seconds * MODEL_RATE);
-  const left = audio.getChannelData(0).slice(0, n);
-  const right = (audio.numberOfChannels > 1 ? audio.getChannelData(1) : audio.getChannelData(0)).slice(0, n);
+  const left = audio.getChannelData(0).slice(skip, skip + n);
+  const right = (audio.numberOfChannels > 1 ? audio.getChannelData(1) : audio.getChannelData(0)).slice(skip, skip + n);
   return { left, right, seconds, total };
 }
 

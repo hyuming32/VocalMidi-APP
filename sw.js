@@ -1,10 +1,10 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-04db224';
+const VERSION = '0.1.0-5eb8ed9';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
   'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js',
-  'src/midi.js', 'src/wav.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'src/midi.js', 'src/wav.js', 'src/mp4audio.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -45,8 +45,15 @@ self.addEventListener('fetch', (event) => {
   event.respondWith((async () => {
     try {
       if (big) return isolate(await fromCache(ASSET_CACHE, request));
-      // 介面檔：先用快取（離線可用），新版本由 VERSION 換快取。
+      // 介面檔：先上網拿最新版（3 秒逾時），離線或失敗才用快取。
       const cache = await caches.open(SHELL_CACHE);
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch(request, { cache: 'no-cache', signal: controller.signal });
+        clearTimeout(timer);
+        if (res.ok) { await cache.put(request, res.clone()); return isolate(res); }
+      } catch { /* 離線 */ }
       const hit = await cache.match(request, { ignoreSearch: true });
       if (hit) return isolate(hit);
       return isolate(await fetch(request));
