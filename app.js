@@ -82,8 +82,8 @@ function decodeBytes(buf) {
 
 const VIDEO = /\.(mp4|m4v|mov|3gp)$/i;
 
-async function decodeVideo(f) {
-  const { m4a, aac, skipSeconds, fragmented } = await extractAac(f);
+async function decodeVideo(f, limitSeconds) {
+  const { m4a, aac, skipSeconds, fragmented } = await extractAac(f, null, limitSeconds || 0);
   log(`影片聲音軌：AAC ${(aac.length / 1048576).toFixed(1)} MB${fragmented ? '（分段式 MP4）' : ''}，編碼延遲 ${(skipSeconds * 1000).toFixed(0)} ms`);
   if (m4a) {
     try {
@@ -103,7 +103,7 @@ async function decode(f, limitSeconds) {
   if (iso && VIDEO.test(f.name)) {
     try {
       $('stage').textContent = '從影片取出聲音…';
-      ({ audio, skip } = await decodeVideo(f));
+      ({ audio, skip } = await decodeVideo(f, limitSeconds));
     } catch (e) { firstError = e; log(`影片聲音擷取失敗：${e.message}`); }
   }
   if (!audio) {
@@ -113,7 +113,7 @@ async function decode(f, limitSeconds) {
       log(`瀏覽器解碼失敗：${e && e.message || e}`);
       if (iso && !firstError) {
         try {
-          ({ audio, skip } = await decodeVideo(f));
+          ({ audio, skip } = await decodeVideo(f, limitSeconds));
         } catch (e2) { firstError = e2; }
       }
       if (!audio) {

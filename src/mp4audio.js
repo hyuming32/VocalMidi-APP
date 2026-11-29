@@ -145,7 +145,7 @@ export async function isIsoMedia(file) {
  * m4a 為只含聲音軌的 M4A（保留原本的編輯清單，解碼器自己會剪掉編碼延遲）；
  * aac 為 ADTS 串流（備用，解碼後需自行剪掉 skipSeconds）。
  */
-export async function extractAac(file, onProgress) {
+export async function extractAac(file, onProgress, maxSeconds = 0) {
   const top = await topBoxes(file);
   if (!top.moov) throw new Error('找不到影片的 moov（檔案可能不完整）');
   const [mStart, mSize] = top.moov;
@@ -197,6 +197,17 @@ export async function extractAac(file, onProgress) {
   const fragmented = !chunks.length && top.moofs && top.moofs.length;
   if (fragmented) chunks = await fragmentChunks(file, top.moofs, trackId, trexSize);
   if (!chunks.length) throw new Error('影片的聲音軌沒有資料');
+  if (maxSeconds > 0) {
+    // 只要前 maxSeconds 秒：AAC 每幀 1024 樣本，多留 2 秒。
+    let keep = Math.ceil((maxSeconds + 2 + skipSeconds) * RATES[config.freqIndex] / 1024);
+    const cut = [];
+    for (const ch of chunks) {
+      if (keep <= 0) break;
+      const sizes = ch.sizes.slice(0, keep);
+      cut.push({ offset: ch.offset, sizes }); keep -= sizes.length;
+    }
+    chunks = cut;
+  }
   // 讀出聲音樣本（只讀聲音資料，不讀影像）。
   const pieces = [];
   let dataLen = 0, done = 0;
@@ -209,7 +220,7 @@ export async function extractAac(file, onProgress) {
     if (onProgress) onProgress(done, total);
   }
   return {
-    m4a: fragmented ? null : buildM4a(b, trak, stco, mvhd, pieces, dataLen),
+    m4a: fragmented || maxSeconds > 0 ? null : buildM4a(b, trak, stco, mvhd, pieces, dataLen),
     aac: buildAdts(config, chunks, pieces), skipSeconds, fragmented: !!fragmented,
   };
 }
