@@ -7,9 +7,12 @@ import { encodeWav } from './src/wav.js';
 
 const post = (type, data = {}, transfer = []) => self.postMessage({ type, ...data }, transfer);
 const now = () => performance.now();
+const log = (message) => post('log', { message });
 
 async function fetchModel(url) {
+  log(`下載模型 ${url}`);
   const res = await fetch(url);
+  log(`模型回應 HTTP ${res.status}，Content-Length ${res.headers.get('Content-Length')}，Content-Encoding ${res.headers.get('Content-Encoding')}`);
   if (!res.ok) throw new Error(`模型下載失敗（HTTP ${res.status}）`);
   // Content-Length 可能是壓縮後的大小（伺服器用 gzip 傳送），只拿來估進度，不能拿來配置緩衝區。
   const total = Number(res.headers.get('Content-Length')) || 0;
@@ -22,24 +25,28 @@ async function fetchModel(url) {
     parts.push(value); got += value.length;
     post('progress', { stage: 'model', done: got, total: Math.max(total, got) });
   }
+  log(`模型下載完成 ${(got / 1048576).toFixed(1)} MB`);
   const buf = new Uint8Array(got);
   let o = 0;
   for (const p of parts) { buf.set(p, o); o += p.length; }
   return buf;
 }
 
-async function makeSession(ort, model, backend) {
+async function makeSession(ort, model, backend, dimT) {
   const tries = backend === 'auto' ? ['webgpu', 'wasm'] : [backend];
   let lastError;
   for (const ep of tries) {
     if (ep === 'webgpu' && !('gpu' in navigator)) { lastError = new Error('此瀏覽器沒有 WebGPU'); continue; }
     try {
+      log(`建立推論 session：${ep}，執行緒 ${ort.env.wasm.numThreads}`);
       const sep = await createSeparator(ort, model, {
-        preset: PRESETS['uvr-mdx-net-voc_ft'],
-        sessionOptions: { executionProviders: [ep], graphOptimizationLevel: 'all' },
+        preset: PRESETS['uvr-mdx-net-voc_ft'], dimT,
+        // 關掉記憶體池與預先配置，降低尖峰記憶體（手機分頁上限約 1 GB）。
+        sessionOptions: { executionProviders: [ep], graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false },
       });
       return { sep, ep, fallback: lastError ? String(lastError.message || lastError) : null };
     } catch (e) {
+      log(`${ep} 失敗：${e && e.message || e}`);
       lastError = e;
     }
   }
@@ -58,12 +65,14 @@ async function gpuInfo() {
 
 self.onmessage = async ({ data }) => {
   if (data.type !== 'run') return;
-  const { left, right, rate, backend, modelUrl } = data;
+  const { left, right, rate, backend, modelUrl, dimT = 256 } = data;
   const timing = {};
   try {
     if (rate !== MODEL_RATE) throw new Error(`取樣率需為 ${MODEL_RATE}`);
     let t = now();
+    log(`worker 啟動，跨來源隔離 ${self.crossOriginIsolated}，WebGPU ${'gpu' in navigator}`);
     const ort = await import('./vendor/ort.webgpu.min.mjs');
+    log('onnxruntime 載入完成');
     ort.env.wasm.wasmPaths = new URL('./vendor/', self.location.href).href;
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
     timing.runtimeMs = now() - t;
@@ -76,7 +85,8 @@ self.onmessage = async ({ data }) => {
 
     post('progress', { stage: 'session', done: 0, total: 1 });
     t = now();
-    const { sep, ep, fallback } = await makeSession(ort, model, backend);
+    const { sep, ep, fallback } = await makeSession(ort, model, backend, dimT);
+    timing.dimT = dimT;
     timing.sessionMs = now() - t;
     const gpu = ep === 'webgpu' ? await gpuInfo() : null;
     post('backend', { ep, fallback, gpu, threads: ort.env.wasm.numThreads });

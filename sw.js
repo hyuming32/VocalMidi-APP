@@ -1,5 +1,5 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-5eb8ed9';
+const VERSION = '0.1.0-2c39621';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
@@ -15,6 +15,9 @@ self.addEventListener('activate', (event) => {
     for (const key of await caches.keys()) {
       if (key.startsWith('vocalmidi-shell-') && key !== SHELL_CACHE) await caches.delete(key);
     }
+    // 舊版模型檔（固定分段大小）不再使用，刪掉省空間。
+    const assets = await caches.open(ASSET_CACHE);
+    for (const req of await assets.keys()) if (req.url.endsWith('.w16.onnx')) await assets.delete(req);
     await self.clients.claim();
   })());
 });
@@ -28,12 +31,13 @@ function isolate(res) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-async function fromCache(cacheName, request) {
+async function fromCache(cacheName, request, event) {
   const cache = await caches.open(cacheName);
   const hit = await cache.match(request, { ignoreSearch: true });
   if (hit) return hit;
   const res = await fetch(request);
-  if (res.ok) await cache.put(request, res.clone());
+  // 邊下載邊回傳；快取在背景寫入（不讓頁面等整個檔案下載完）。
+  if (res.ok) event.waitUntil(cache.put(request, res.clone()).catch(() => {}));
   return res;
 }
 
@@ -44,7 +48,7 @@ self.addEventListener('fetch', (event) => {
   const big = url.pathname.includes('/models/') || url.pathname.includes('/vendor/');
   event.respondWith((async () => {
     try {
-      if (big) return isolate(await fromCache(ASSET_CACHE, request));
+      if (big) return isolate(await fromCache(ASSET_CACHE, request, event));
       // 介面檔：先上網拿最新版（3 秒逾時），離線或失敗才用快取。
       const cache = await caches.open(SHELL_CACHE);
       try {

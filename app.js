@@ -2,13 +2,24 @@
 import { MODEL_RATE } from './src/separate.js';
 import { isIsoMedia, extractAac } from './src/mp4audio.js';
 
-const MODEL_URL = 'models/UVR-MDX-NET-Voc_FT.w16.onnx';
+const MODEL_URL = 'models/UVR-MDX-NET-Voc_FT.w16d.onnx';
 const VENDOR = ['vendor/ort.webgpu.min.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.mjs', 'vendor/ort-wasm-simd-threaded.asyncify.wasm'];
 const MAX_SECONDS = 15 * 60;
 const $ = (id) => document.getElementById(id);
 const fmt = (ms) => ms == null ? '-' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} 秒`;
 
 let file = null, worker = null, wakeLock = null, result = null, lastReport = '';
+const logLines = [], t0 = performance.now();
+function log(message) {
+  const line = `${((performance.now() - t0) / 1000).toFixed(1).padStart(6)}s ${message}`;
+  logLines.push(line);
+  if (logLines.length > 300) logLines.shift();
+  const el = $('log');
+  if (el) { el.textContent = logLines.join('\n'); el.scrollTop = el.scrollHeight; }
+}
+addEventListener('error', (e) => log(`錯誤：${e.message}`));
+addEventListener('unhandledrejection', (e) => log(`未處理錯誤：${e.reason && e.reason.message || e.reason}`));
+let lastProgress = 0, watchdog = null, lastStage = null;
 
 // ---------- Service worker（離線＋多執行緒） ----------
 async function setupServiceWorker() {
@@ -65,9 +76,15 @@ function decodeBytes(buf) {
 const VIDEO = /\.(mp4|m4v|mov|3gp)$/i;
 
 async function decodeVideo(f) {
-  const { aac, skipSeconds } = await extractAac(f);
-  const audio = await decodeBytes(aac.buffer.slice(aac.byteOffset, aac.byteOffset + aac.byteLength));
-  return { audio, skip: Math.round(skipSeconds * MODEL_RATE) };
+  const { m4a, aac, skipSeconds } = await extractAac(f);
+  log(`影片聲音軌：M4A ${(m4a.length / 1048576).toFixed(1)} MB，編碼延遲 ${(skipSeconds * 1000).toFixed(0)} ms`);
+  try {
+    return { audio: await decodeBytes(m4a.buffer), skip: 0 };          // 編輯清單由解碼器處理
+  } catch (e) {
+    log(`M4A 解碼失敗：${e && e.message || e}，改用 ADTS`);
+    const audio = await decodeBytes(aac.buffer.slice(aac.byteOffset, aac.byteOffset + aac.byteLength));
+    return { audio, skip: Math.round(skipSeconds * MODEL_RATE) };
+  }
 }
 
 async function decode(f, limitSeconds) {
@@ -78,19 +95,20 @@ async function decode(f, limitSeconds) {
     try {
       $('stage').textContent = '從影片取出聲音…';
       ({ audio, skip } = await decodeVideo(f));
-    } catch (e) { firstError = e; }
+    } catch (e) { firstError = e; log(`影片聲音擷取失敗：${e.message}`); }
   }
   if (!audio) {
     try {
       audio = await decodeBytes(await f.arrayBuffer());
     } catch (e) {
+      log(`瀏覽器解碼失敗：${e && e.message || e}`);
       if (iso && !firstError) {
         try {
           ({ audio, skip } = await decodeVideo(f));
         } catch (e2) { firstError = e2; }
       }
       if (!audio) {
-        const why = firstError ? `（${firstError.message}）` : '';
+        const why = firstError ? `（${firstError.message || firstError}）` : '';
         throw new Error(`無法讀取這個檔案的聲音${why}。可用 MP3、M4A、WAV、AAC，或聲音為 AAC 的 MP4／MOV 影片。`);
       }
     }
@@ -129,15 +147,29 @@ async function start() {
   $('eta').textContent = '';
   const info = { file: file.name, sizeMB: file.size / 1048576, backendRequest: $('backend').value };
   try {
+    log(`開始：${file.name}（${info.sizeMB.toFixed(1)} MB，${file.type || '未知類型'}），版本 ${$('version').textContent}`);
     let t = performance.now();
     const { left, right, seconds, total } = await decode(file, Number($('limit').value));
+    log(`解碼完成：${seconds.toFixed(1)} 秒`);
     info.decodeMs = performance.now() - t;
     info.seconds = seconds; info.totalSeconds = total;
     await keepAwake(true);
     const wallStart = performance.now();
     worker = new Worker('worker.js', { type: 'module' });
     worker.onerror = (e) => fail(new Error(e.message || 'worker 錯誤'), info);
+    lastProgress = Date.now(); lastStage = null;
+    clearInterval(watchdog);
+    watchdog = setInterval(() => {
+      const idle = (Date.now() - lastProgress) / 1000;
+      if (worker && idle > 90) $('eta').textContent = `已經 ${idle.toFixed(0)} 秒沒有進度。可能是記憶體不足被系統停止，請按「停止」後到下方複製診斷紀錄。`;
+    }, 5000);
+    worker.onmessageerror = () => log('worker 訊息錯誤');
     worker.onmessage = ({ data }) => {
+      lastProgress = Date.now();
+      if (data.type === 'log') { log(`[worker] ${data.message}`); return; }
+      if (data.type !== 'progress') log(`${data.type} ${data.ep || ''} ${data.message || ''}`);
+      else if (data.stage !== lastStage) { lastStage = data.stage; log(`階段：${STAGES[data.stage] || data.stage}`); }
+      else if (data.stage === 'separate') log(`分離 ${data.done}/${data.total}，已用 ${fmt(data.elapsed)}`);
       if (data.type === 'progress') {
         $('stage').textContent = STAGES[data.stage] || data.stage;
         if (data.total > 1) { $('bar').max = data.total; $('bar').value = data.done; } else $('bar').removeAttribute('value');
@@ -156,18 +188,23 @@ async function start() {
         fail(new Error(data.message), { ...info, ...data.timing });
       }
     };
-    worker.postMessage({ type: 'run', left, right, rate: MODEL_RATE, backend: info.backendRequest, modelUrl: new URL(MODEL_URL, location.href).href },
+    const mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+    info.dimT = $('segment').value === 'auto' ? (mobile ? 64 : 256) : Number($('segment').value);
+    log(`分段大小 ${info.dimT}`);
+    worker.postMessage({ type: 'run', left, right, rate: MODEL_RATE, backend: info.backendRequest, dimT: info.dimT, modelUrl: new URL(MODEL_URL, location.href).href },
       [left.buffer, right.buffer]);
   } catch (e) { fail(e, info); }
 }
 
 function stopWorker() {
+  clearInterval(watchdog);
   if (worker) { worker.terminate(); worker = null; }
   keepAwake(false);
   $('start').disabled = !file;
 }
 
 function fail(error, info) {
+  log(`失敗：${error.message}`);
   stopWorker();
   $('work').classList.add('hidden');
   $('result').classList.remove('hidden');
@@ -204,7 +241,7 @@ function report(info, data, error, rtf) {
     `裝置：${navigator.userAgent}`,
     `CPU 核心：${navigator.hardwareConcurrency || '?'}　記憶體：${navigator.deviceMemory || '?'} GB　跨來源隔離：${crossOriginIsolated}`,
     `安裝成 App：${matchMedia('(display-mode: standalone)').matches || navigator.standalone ? '是' : '否'}`,
-    `要求計算方式：${info.backendRequest}　實際：${t.ep || '-'}　執行緒：${t.threads ?? '-'}`,
+    `要求計算方式：${info.backendRequest}　實際：${t.ep || '-'}　執行緒：${t.threads ?? '-'}　分段大小：${info.dimT ?? '-'}`,
     t.fallback ? `GPU 失敗原因：${t.fallback}` : null,
     t.gpu ? `GPU：${t.gpu}` : null,
     `檔案：${info.file}（${info.sizeMB?.toFixed(1)} MB）　全長 ${info.totalSeconds?.toFixed(1) ?? '-'} 秒　處理 ${info.seconds?.toFixed(1) ?? '-'} 秒`,
@@ -215,6 +252,7 @@ function report(info, data, error, rtf) {
     data ? `音符：${data.notes.length}　調音偏移：${(data.tuning * 100).toFixed(1)} cents` : null,
     performance.memory ? `JS 記憶體：${(performance.memory.usedJSHeapSize / 1048576).toFixed(0)} MB（上限 ${(performance.memory.jsHeapSizeLimit / 1048576).toFixed(0)} MB）` : null,
     error ? `錯誤：${error.message}` : null,
+    '--- 診斷紀錄 ---', ...logLines,
   ];
   return lines.filter(Boolean).join('\n');
 }
@@ -269,7 +307,12 @@ $('file').addEventListener('change', (e) => {
   $('start').disabled = !file;
 });
 $('start').addEventListener('click', start);
-$('stop').addEventListener('click', () => { stopWorker(); $('work').classList.add('hidden'); });
+$('stop').addEventListener('click', () => { log('使用者停止'); stopWorker(); $('work').classList.add('hidden'); });
+$('copyLog').addEventListener('click', async () => {
+  const textOut = [`VocalMIDI ${$('version').textContent}`, navigator.userAgent, `跨來源隔離：${crossOriginIsolated}`, ...logLines].join('\n');
+  try { await navigator.clipboard.writeText(textOut); $('copyLog').textContent = '已複製'; } catch { /* 手動選取 */ }
+  setTimeout(() => { $('copyLog').textContent = '複製診斷紀錄'; }, 2000);
+});
 $('saveMidi').addEventListener('click', () => result && save(result.midi, `${stem()}_melody.mid`, 'audio/midi'));
 $('saveVocal').addEventListener('click', () => result && save(result.vocalWav, `${stem()}_vocal.wav`, 'audio/wav'));
 $('saveMusic').addEventListener('click', () => result && save(result.musicWav, `${stem()}_music.wav`, 'audio/wav'));
