@@ -1,130 +1,19 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-Hant">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1f2a44">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="VocalMIDI">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="icon" href="icons/icon-192.png">
-<title>VocalMIDI 實測版</title>
-<link rel="stylesheet" href="style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f6fa">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="VocalMIDI">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <title>VocalMIDI · 唱歌轉 MIDI</title>
+  <link rel="stylesheet" href="sing.css">
 </head>
 <body>
-<header>
-  <h1>VocalMIDI <small>手機實測版 <span id="version"></span></small></h1>
-  <p class="sub">在這台裝置上測試：人聲分離 → 音高分析 → 轉音符 → 匯出 MIDI。歌曲不會上傳，全部在本機處理。</p>
-</header>
-
-<main>
-  <a class="card" href="sing.html" style="display:flex;align-items:center;justify-content:space-between;text-decoration:none;color:inherit;gap:12px;">
-    <span><strong>唱一段轉 MIDI →</strong><br><span class="hint">跟著節拍器清唱，直接產生對齊拍子的 MIDI 與錄音</span></span>
-  </a>
-  <section class="card hidden" id="resume">
-    <h2>上次的工作</h2>
-    <p id="resumeText"></p>
-    <div class="row buttons">
-      <button id="resumeGo">繼續處理</button>
-      <button id="resumeDrop" class="secondary">刪除</button>
-    </div>
-  </section>
-
-  <section class="card" id="pick">
-    <h2>1. 選擇歌曲</h2>
-    <label class="file">
-      <input type="file" id="file" accept="audio/*,video/*,.mp3,.m4a,.aac,.wav,.flac,.mp4,.m4v,.mov">
-      <span id="fileLabel">選擇歌曲或影片…</span>
-    </label>
-    <div class="row">
-      <label>計算方式
-        <select id="backend">
-          <option value="auto">自動（iPhone 用 CPU，其他先試 GPU）</option>
-          <option value="webgpu">只用 GPU（WebGPU，實驗中）</option>
-          <option value="wasm">只用 CPU（WASM）</option>
-        </select>
-      </label>
-      <label>分段大小（越小越省記憶體）
-        <select id="segment">
-          <option value="auto">自動（手機 64、電腦 256）</option>
-          <option value="256">256（品質最好，約 1 GB 記憶體）</option>
-          <option value="128">128（約 0.5 GB）</option>
-          <option value="64">64（約 0.4 GB）</option>
-          <option value="32">32（約 0.3 GB）</option>
-        </select>
-      </label>
-      <label>長度
-        <select id="limit">
-          <option value="30">只測前 30 秒</option>
-          <option value="60">只測前 60 秒</option>
-          <option value="0">整首（最長 15 分鐘）</option>
-        </select>
-      </label>
-    </div>
-    <button id="start" disabled>開始處理</button>
-    <p class="hint" id="env"></p>
-  </section>
-
-  <section class="card hidden" id="work">
-    <h2>2. 處理中</h2>
-    <div class="stage" id="stage">準備中…</div>
-    <progress id="bar" max="1" value="0"></progress>
-    <div class="hint" id="eta"></div>
-    <p class="hint">處理時請保持畫面開啟。iPhone 切到其他 App 或鎖定螢幕時會暫停；回來就會繼續。萬一頁面被系統關掉，重新打開會出現「繼續處理」，從中斷的段落接著做。</p>
-    <button id="stop" class="secondary">停止</button>
-  </section>
-
-  <section class="card hidden" id="result">
-    <h2>3. 結果</h2>
-    <div id="summary"></div>
-    <div class="play-bar">
-      <button id="playBtn" type="button">▶ 播放</button>
-      <select id="playMode" aria-label="播放模式">
-        <option value="original">原曲</option>
-        <option value="vocal">人聲</option>
-        <option value="music">伴奏</option>
-        <option value="midi">MIDI</option>
-        <option value="vocal+midi">人聲+MIDI</option>
-      </select>
-      <span id="timeDisplay" class="time-display">0:00 / 0:00</span>
-    </div>
-    <div class="roll-wrap"><canvas id="roll"></canvas></div>
-    <div class="edit-bar">
-      <button id="multiBtn" type="button" class="secondary" aria-pressed="false">多選</button>
-      <button id="semiUp" type="button" class="secondary" disabled>▲半音</button>
-      <button id="semiDown" type="button" class="secondary" disabled>▼半音</button>
-      <button id="octUp" type="button" class="secondary" disabled>▲八度</button>
-      <button id="octDown" type="button" class="secondary" disabled>▼八度</button>
-      <button id="splitBtn" type="button" class="secondary" disabled>在播放線切開</button>
-      <button id="mergeBtn" type="button" class="secondary" disabled>合併</button>
-      <button id="deleteBtn" type="button" class="secondary" disabled>刪除</button>
-      <button id="undoBtn" type="button" class="secondary" disabled>復原</button>
-      <button id="redoBtn" type="button" class="secondary" disabled>重做</button>
-      <button id="revertBtn" type="button" class="secondary" disabled>還原全部</button>
-    </div>
-    <div class="row buttons">
-      <button id="saveMidi">匯出 MIDI</button>
-      <button id="saveVocal" class="secondary">匯出人聲 WAV</button>
-      <button id="saveMusic" class="secondary">匯出伴奏 WAV</button>
-    </div>
-    <h3>實測報告</h3>
-    <pre id="report"></pre>
-    <button id="copyReport" class="secondary">複製報告</button>
-  </section>
-</main>
-
-<section class="card">
-  <details>
-    <summary>診斷紀錄</summary>
-    <pre id="log"></pre>
-    <button id="copyLog" class="secondary">複製診斷紀錄</button>
-  </details>
-</section>
-
-<footer>
-  分離模型：UVR-MDX-NET-Voc_FT（UVR 團隊，MIT 授權）。第一次使用需下載約 60 MB，之後可離線使用。
-</footer>
-<script type="module" src="app.js"></script>
+  <div id="app" class="app-shell"></div>
+  <script type="module" src="sing-app.js"></script>
 </body>
 </html>

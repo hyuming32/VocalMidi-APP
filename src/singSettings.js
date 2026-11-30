@@ -48,7 +48,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
     editLandscape: null,
   },
   calibration: { speaker: null },
+  noiseGateDb: -45,
+  noiseCalibrated: false,
   exportPrefs: {
+    target: 'logic',
     quantize: 0,
     strength: 1,
     velocity: 'level',
@@ -248,7 +251,12 @@ export function normalizeSettings(raw) {
     calibration: {
       speaker: normalizeCalibrationEntry(cal.speaker),
     },
+    noiseGateDb: Number.isFinite(Number(src.noiseGateDb))
+      ? Math.max(-80, Math.min(-30, Math.round(Number(src.noiseGateDb))))
+      : d.noiseGateDb,
+    noiseCalibrated: typeof src.noiseCalibrated === 'boolean' ? src.noiseCalibrated : d.noiseCalibrated,
     exportPrefs: {
+      target: ['logic', 'cubase', 'garageband'].includes(exp.target) ? exp.target : d.exportPrefs.target,
       quantize: expQuantize,
       strength: Number.isFinite(expStrength)
         ? Math.max(0, Math.min(1, expStrength))

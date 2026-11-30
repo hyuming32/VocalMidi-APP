@@ -1,15 +1,15 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-cdf15c3';
+const VERSION = '0.1.0-afb617e';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
   'sing.html', 'sing.css', 'sing-app.js',
   'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js',
   'src/midi.js', 'src/wav.js', 'src/mp4audio.js', 'src/jobstore.js', 'src/editing.js', 'src/synth.js',
   'src/roll.js', 'src/player.js',
   'src/key.js', 'src/latency.js', 'src/sing.js', 'src/sing.worker.js',
   'src/metronome.js', 'src/recorder.js', 'src/takeStore.js',
-  'src/singSettings.js', 'src/singLibrary.js', 'src/singExport.js',
+  'src/singSettings.js', 'src/noiseGate.js', 'src/singLibrary.js', 'src/singExport.js',
   'src/mic/capture.worklet.js', 'src/mic/fftLite.js', 'src/mic/pitch.worker.js', 'src/mic/pitchConfig.js',
   'src/mic/pitchTracker.js', 'src/mic/sampleRate.js', 'src/mic/yin.js',
   'src/range/notes.js', 'src/range/vocalRange.js', 'src/range/rangeMeasure.js', 'src/range/accompanimentRange.js',
