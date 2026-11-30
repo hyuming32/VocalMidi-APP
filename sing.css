@@ -1915,3 +1915,24 @@ button:disabled {
   .rec-gate-text { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
   .rec-gate-btn { min-height: 32px; font-size: 12px; }
 }
+
+/* 首頁步驟卡：第一步＝試唱測音域（深橘色） */
+.home-step-card { position: relative; }
+.home-step-card.is-first { border: 1.5px solid #fdba74; background: #fffaf5; padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 6px; color: var(--ink); }
+.home-step-badge { align-self: flex-start; font-size: 12px; font-weight: 700; color: #ffffff; background: #c2410c; border-radius: 999px; padding: 2px 10px; }
+.home-step-badge.is-blue { background: var(--accent); }
+
+/* 編輯頁時間軸拉桿（操作方式照 SingPitch Studio） */
+.edit-time-scroll { flex-shrink: 0; margin-top: 4px; }
+.tsb { display: flex; align-items: center; gap: 6px; }
+.tsb-btn { min-width: 40px; height: 32px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--ink); font: inherit; font-size: 18px; padding: 0 8px; }
+.tsb-fit { font-size: 13px; }
+.tsb-track { position: relative; flex: 1; height: 32px; border-radius: 8px; background: #1b2132; overflow: hidden; touch-action: none; cursor: pointer; }
+.tsb-ticks { position: absolute; inset: 0; pointer-events: none; }
+.tsb-tick { position: absolute; top: 2px; font-size: 9px; color: #8a93a6; transform: translateX(2px); border-left: 1px solid #334155; padding-left: 2px; height: 100%; }
+.tsb-thumb { position: absolute; top: 3px; bottom: 3px; border-radius: 6px; background: rgba(47, 111, 237, 0.35); border: 1.5px solid #5b8cff; min-width: 24px; cursor: grab; touch-action: none; }
+.tsb-edge { position: absolute; top: 0; bottom: 0; width: 14px; cursor: ew-resize; }
+.tsb-edge::after { content: ''; position: absolute; top: 8px; bottom: 8px; left: 5px; width: 3px; border-radius: 2px; background: #dbe6ff; }
+.tsb-edge.is-left { left: -2px; }
+.tsb-edge.is-right { right: -2px; }
+.tsb-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #ef4444; pointer-events: none; }
