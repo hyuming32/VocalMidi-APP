@@ -1,5 +1,5 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-c2551b0';
+const VERSION = '0.1.0-1c67c31';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
@@ -9,7 +9,7 @@ const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.j
   'src/roll.js', 'src/player.js',
   'src/key.js', 'src/latency.js', 'src/sing.js', 'src/sing.worker.js',
   'src/metronome.js', 'src/recorder.js', 'src/takeStore.js',
-  'src/singSettings.js', 'src/noiseGate.js', 'src/singLibrary.js', 'src/singExport.js',
+  'src/singSettings.js', 'src/noiseGate.js', 'src/singLibrary.js', 'src/takeListModel.js', 'src/singExport.js',
   'src/mic/capture.worklet.js', 'src/mic/fftLite.js', 'src/mic/pitch.worker.js', 'src/mic/pitchConfig.js',
   'src/mic/pitchTracker.js', 'src/mic/sampleRate.js', 'src/mic/yin.js',
   'src/range/notes.js', 'src/range/vocalRange.js', 'src/range/rangeMeasure.js', 'src/range/accompanimentRange.js',

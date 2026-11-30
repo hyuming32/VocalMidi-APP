@@ -21,6 +21,19 @@ async function writeList(list) {
   await putData(LIST_KEY, list);
 }
 
+function estimateTakeSize(take, audio) {
+  const trimmedBytes = audio?.trimmed?.byteLength ?? take?.trimmed?.byteLength ?? 0;
+  const curve = take?.curve || {};
+  const curveBytes =
+    (curve.times?.byteLength || 0) +
+    (curve.midi?.byteLength || 0) +
+    (curve.rmsDb?.byteLength || 0);
+  const notesBytes =
+    JSON.stringify(take?.notes || []).length +
+    JSON.stringify(take?.rawNotes || []).length;
+  return trimmedBytes + curveBytes + notesBytes;
+}
+
 function toSummary(take) {
   return {
     id: take.id,
@@ -32,6 +45,8 @@ function toSummary(take) {
     durationSec: take.durationSec,
     noteCount: Array.isArray(take.notes) ? take.notes.length : (take.noteCount ?? 0),
     clipCount: Number.isFinite(take.clipCount) ? take.clipCount : 0,
+    key: take.key ? { ...take.key } : null,
+    sizeBytes: Number.isFinite(take.sizeBytes) ? take.sizeBytes : 0,
   };
 }
 
@@ -113,6 +128,7 @@ export async function saveTake(take) {
     tuning: Number.isFinite(take.tuning) ? take.tuning : 0,
     clipCount: Math.max(0, Math.round(Number(take.clipCount) || 0)),
   };
+  meta.sizeBytes = estimateTakeSize(meta, { trimmed });
 
   await putData(audioKey(id), { trimmed, rate });
   await putData(metaKey(id), meta);
@@ -150,7 +166,7 @@ export async function getTake(id) {
  * @returns {Promise<object | null>}
  */
 export async function updateTake(id, patch) {
-  const meta = await getData(metaKey(id));
+  const [meta, audio] = await Promise.all([getData(metaKey(id)), getData(audioKey(id))]);
   if (!meta) return null;
   const updated = {
     ...meta,
@@ -158,6 +174,7 @@ export async function updateTake(id, patch) {
     notes: Array.isArray(patch?.notes) ? patch.notes.map((n) => ({ ...n })) : meta.notes,
     updatedAt: Date.now(),
   };
+  updated.sizeBytes = estimateTakeSize(updated, audio);
   await putData(metaKey(id), updated);
 
   const list = await readList();
@@ -171,6 +188,51 @@ export async function updateTake(id, patch) {
 }
 
 /**
+ * 補齊舊錄音摘要缺少的 sizeBytes（與 key），並回傳排序後的最新列表。
+ * @returns {Promise<Array<object>>}
+ */
+export async function backfillSizes() {
+  const list = await readList();
+  let changed = false;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!Number.isFinite(item?.sizeBytes) || item.key === undefined) {
+      const full = await getTake(item.id);
+      if (full) {
+        const sizeBytes = estimateTakeSize(full, full);
+        list[i] = {
+          ...item,
+          key: full.key ? { ...full.key } : null,
+          sizeBytes,
+        };
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    await writeList(list);
+  }
+  return [...list].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+/**
+ * 完整複製一筆錄音成品（含音訊、音符與曲線），回傳新產生的 take id。
+ * @param {string} id
+ * @returns {Promise<string | null>}
+ */
+export async function duplicateTake(id) {
+  const orig = await getTake(id);
+  if (!orig) return null;
+  return saveTake({
+    ...orig,
+    id: newTakeId(),
+    title: `${orig.title || 'Vocal'}（複本）`,
+    createdAt: Date.now(),
+    trimmed: new Float32Array(orig.trimmed || []),
+  });
+}
+
+/**
  * 刪除指定錄音及其所有資料。
  * @param {string} id
  */
@@ -181,5 +243,16 @@ export async function deleteTake(id) {
   const next = list.filter((item) => item.id !== id);
   if (next.length !== list.length) {
     await writeList(next);
+  }
+}
+
+/**
+ * 批次刪除多筆錄音。
+ * @param {Array<string>} ids
+ */
+export async function deleteTakes(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  for (const id of ids) {
+    await deleteTake(id);
   }
 }
