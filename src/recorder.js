@@ -204,6 +204,13 @@ export class SingRecorder {
    *   onInterrupted?: (result: object) => void,
    * }} [options]
    */
+  /** 更新即時音高的噪音門檻（環境噪音校正後呼叫） */
+  setGateDb(gateDb) {
+    if (!Number.isFinite(gateDb)) return;
+    this.gateDb = gateDb;
+    this.pitchWorker?.postMessage({ type: 'gate', gateDb });
+  }
+
   async openPreview(options = {}) {
     if (this.active) {
       await this.cancel();
@@ -276,7 +283,8 @@ export class SingRecorder {
 
     const worker = new Worker(PITCH_WORKER_URL, { type: 'module' });
     this.pitchWorker = worker;
-    worker.postMessage({ type: 'init', rate: this.effectiveRate, gateDb: GATE_DB });
+    this.gateDb = Number.isFinite(options.gateDb) ? options.gateDb : GATE_DB;
+    worker.postMessage({ type: 'init', rate: this.effectiveRate, gateDb: this.gateDb });
     worker.onmessage = (ev) => {
       const msg = ev.data;
       if (msg?.type === 'frame' && this.active && this.onPitchCb) {

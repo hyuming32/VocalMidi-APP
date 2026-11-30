@@ -47,6 +47,7 @@ import {
   analyzeGlideFrames,
 } from './src/range/rangeMeasure.js';
 import { computeAccompanimentRange } from './src/range/accompanimentRange.js';
+import { NoiseCalibrationRun, NOISE_CALIBRATION_MS, NOISE_CALIBRATION_WAIT_MS } from './src/noiseGate.js';
 
 const appEl = document.getElementById('app');
 
@@ -203,7 +204,7 @@ async function renderHome(seq) {
   appEl.innerHTML = `<div class="page page-home" id="view-home" data-view="home">
     <div style="display:flex;flex-direction:column;gap:4px">
       <h1 style="margin:0;font-size:26px;font-weight:700">VocalMIDI</h1>
-      <p style="margin:0;font-size:14px;color:var(--muted);line-height:1.5">唱一段，直接變成 Logic 能用的 MIDI。錄音只在這台手機上處理，不會上傳。</p>
+      <p style="margin:0;font-size:14px;color:var(--muted);line-height:1.5">唱一段，直接變成 Logic、Cubase、GarageBand 能用的 MIDI。錄音只在這台手機上處理，不會上傳。</p>
     </div>
 
     <div id="home-unfinished-wrap" class="hidden"></div>
@@ -217,14 +218,23 @@ async function renderHome(seq) {
         </div>
       </div>
       <ul style="margin:0;padding-left:18px;font-size:13px;color:var(--ink-sub);line-height:1.7">
-        <li>速度、拍號直接寫進 MIDI，拖進 Logic 第 1 小節就對齊</li>
+        <li>速度、拍號直接寫進 MIDI，放進 DAW 第 1 小節就對齊</li>
         <li>自動校正手機的錄音延遲</li>
         <li>錄完可以在捲簾上修音符</li>
       </ul>
       <a href="#setup" id="home-start-btn" class="btn-primary">開始</a>
     </div>
 
-    <a href="index.html" id="home-song-link" class="card" style="flex-direction:row;align-items:center;gap:12px;padding:16px 20px;color:var(--ink)">
+    <a href="#range-test" id="home-range-test-link" class="card" style="flex-direction:row;align-items:center;gap:12px;padding:16px 20px;color:var(--ink)">
+      <div style="width:40px;height:40px;border-radius:10px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;flex-shrink:0">${SVG_ICONS.mic}</div>
+      <div style="display:flex;flex-direction:column;gap:2px;flex:1">
+        <span style="font-size:15px;font-weight:700">試唱測音域</span>
+        <span id="home-range-sub" style="font-size:12px;color:var(--muted);line-height:1.5">測出你的最低音和最高音，伴奏琴會從你的最低音開始排</span>
+      </div>
+      ${SVG_ICONS.chevronRight}
+    </a>
+
+    <a href="song.html" id="home-song-link" class="card" style="flex-direction:row;align-items:center;gap:12px;padding:16px 20px;color:var(--ink)">
       <div style="width:40px;height:40px;border-radius:10px;background:#f0f1f5;display:flex;align-items:center;justify-content:center;flex-shrink:0">${SVG_ICONS.music}</div>
       <div style="display:flex;flex-direction:column;gap:2px;flex:1">
         <span style="font-size:15px;font-weight:700">從歌曲擷取旋律</span>
@@ -240,8 +250,16 @@ async function renderHome(seq) {
       </div>
     </div>
 
-    <div style="margin-top:auto;font-size:12px;color:var(--muted);text-align:center">VocalMIDI 0.2 · 唱歌轉 MIDI 第一版</div>
+    <div style="margin-top:auto;font-size:12px;color:var(--muted);text-align:center">VocalMIDI 0.3 · 唱歌轉 MIDI</div>
   </div>`;
+
+  {
+    const st = loadSettings();
+    const sub = document.getElementById('home-range-sub');
+    if (sub && st.myRange && Array.isArray(st.myRange.raw)) {
+      sub.textContent = `我的音域 ${noteName(st.myRange.raw[0])}–${noteName(st.myRange.raw[1])}・點這裡重測`;
+    }
+  }
 
   // 載入未完成錄音與已完成列表
   const [unfinished, takes] = await Promise.all([
@@ -1743,6 +1761,10 @@ async function renderRecord(seq) {
           <span id="rec-peak-led" class="peak-led" role="status" aria-label="音量燈：無聲"></span>
           <span id="rec-clip-count" class="clip-count-text">破音 0</span>
         </div>
+        <div id="rec-gate-row" class="rec-gate-row">
+          <span id="rec-gate-text" class="rec-gate-text"></span>
+          <button type="button" id="rec-gate-btn" class="rec-gate-btn">校正環境噪音</button>
+        </div>
         <div id="rec-actions" class="rec-actions-v2"></div>
       </div>
     </div>
@@ -1766,6 +1788,36 @@ async function renderRecord(seq) {
   const peakLed = document.getElementById('rec-peak-led');
   const clipCountEl = document.getElementById('rec-clip-count');
   const actionsEl = document.getElementById('rec-actions');
+  const gateRowEl = document.getElementById('rec-gate-row');
+  const gateTextEl = document.getElementById('rec-gate-text');
+  const gateBtnEl = document.getElementById('rec-gate-btn');
+  let noiseRun = null;
+  function showGate(msg, tone = '') {
+    const st = loadSettings();
+    gateTextEl.textContent = msg || `噪音門檻 ${st.noiseGateDb} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
+    gateTextEl.className = `rec-gate-text${tone ? ` is-${tone}` : ''}`;
+  }
+  function startNoiseCalibration() {
+    if (noiseRun?.active || recState === 'recording') return;
+    gateBtnEl.disabled = true;
+    showGate('請保持安靜 2 秒，校正中…', 'busy');
+    noiseRun = new NoiseCalibrationRun(NOISE_CALIBRATION_MS, NOISE_CALIBRATION_WAIT_MS, (res) => {
+      noiseRun = null;
+      gateBtnEl.disabled = false;
+      if (disposed || seq !== renderSeq) return;
+      if (res.ok) {
+        updateSettings({ noiseGateDb: res.gateDb, noiseCalibrated: true });
+        recorder.setGateDb(res.gateDb);
+        showGate(`噪音門檻已設為 ${res.gateDb} dB`, 'ok');
+      } else if (res.reason === 'too-noisy') {
+        showGate('環境太吵，未變更設定', 'error');
+      } else {
+        showGate('沒收到聲音，請再試一次', 'error');
+      }
+    });
+  }
+  gateBtnEl.addEventListener('click', startNoiseCalibration);
+  showGate();
   const keyWarnEl = document.getElementById('rec-key-warn');
 
   const recorder = new SingRecorder();
@@ -1912,6 +1964,13 @@ async function renderRecord(seq) {
 
   function renderStateChrome() {
     const isLand = landQuery.matches;
+    gateRowEl.classList.toggle('hidden', recState === 'recording');
+    if (recState === 'recording' && noiseRun?.active) {
+      noiseRun.cancel();
+      noiseRun = null;
+      gateBtnEl.disabled = false;
+      showGate();
+    }
     if (recState === 'ready') {
       recTitleEl.textContent = '準備錄音';
       statePillEl.className = 'rec-state-pill is-ready';
@@ -2192,6 +2251,7 @@ async function renderRecord(seq) {
   previewReadyPromise = (async () => {
     try {
       await recorder.openPreview({
+        gateDb: loadSettings().noiseGateDb,
         bpm,
         timeSig,
         onPitch({ songSec, hz, db }) {
@@ -2208,6 +2268,7 @@ async function renderRecord(seq) {
         },
         onLevel(info) {
           if (disposed || seq !== renderSeq) return;
+          if (noiseRun?.active && Number.isFinite(info.rmsDb)) noiseRun.push(info.rmsDb);
           const pct = Math.max(0, Math.min(100, ((info.peakDb + 48) / 48) * 100));
           levelBar.style.width = `${pct.toFixed(0)}%`;
           levelBar.style.background =
@@ -2244,6 +2305,7 @@ async function renderRecord(seq) {
       }
       const viewRec = document.getElementById('view-record');
       if (viewRec) viewRec.dataset.micReady = '1';
+      if (!loadSettings().noiseCalibrated) startNoiseCalibration();
       startAnimationLoop();
       return true;
     } catch (err) {
@@ -2265,6 +2327,7 @@ async function renderRecord(seq) {
 
   return () => {
     disposed = true;
+    noiseRun?.cancel();
     clearTimeout(keyWarnTimer);
     cancelAnimationFrame(rafId);
     landQuery.removeEventListener('change', onOrientationChange);
@@ -2382,7 +2445,7 @@ async function renderEdit(seq, takeId) {
       <button type="button" class="edit-btn is-neutral" data-op="revert" disabled>還原</button>
     </div>
 
-    <a href="#export/${encodeURIComponent(take.id)}" id="edit-export-btn" class="btn-primary portrait-only edit-export-cta">匯出到 Logic</a>
+    <a href="#export/${encodeURIComponent(take.id)}" id="edit-export-btn" class="btn-primary portrait-only edit-export-cta">匯出（Logic／Cubase／GarageBand）</a>
   </div>`;
 
   const chipsEl = document.getElementById('edit-chips');
@@ -2774,7 +2837,16 @@ async function renderExport(seq, takeId) {
   appEl.innerHTML = `<div class="page" id="view-export" data-view="export">
     <div class="topbar">
       <a href="#edit/${encodeURIComponent(take.id)}" id="export-back-btn" class="icon-btn back-btn" aria-label="返回編輯">${SVG_ICONS.back}</a>
-      <h1>匯出到 Logic</h1>
+      <h1>匯出</h1>
+    </div>
+
+    <div class="card" style="padding:12px 16px;gap:8px">
+      <span style="font-size:14px;color:var(--muted)">要放進哪個軟體</span>
+      <div class="seg-group seg-3" id="export-target-group">
+        <button type="button" class="seg-btn" data-target="logic" aria-pressed="${prefs.target === 'logic'}">Logic</button>
+        <button type="button" class="seg-btn" data-target="cubase" aria-pressed="${prefs.target === 'cubase'}">Cubase</button>
+        <button type="button" class="seg-btn" data-target="garageband" aria-pressed="${prefs.target === 'garageband'}">GarageBand</button>
+      </div>
     </div>
 
     <div class="card" style="padding:12px 16px;gap:8px">
@@ -2790,7 +2862,7 @@ async function renderExport(seq, takeId) {
         <input type="range" id="export-strength" min="0" max="100" value="${Math.round(prefs.strength * 100)}" ${prefs.quantize === 0 ? 'disabled' : ''} style="flex:1;accent-color:var(--accent)">
         <span id="export-strength-val" style="width:40px;text-align:right">${Math.round(prefs.strength * 100)}%</span>
       </label>
-      <span style="font-size:12px;color:var(--muted);line-height:1.5">已對齊拍子、校正延遲；要量化可在 Logic 做。</span>
+      <span style="font-size:12px;color:var(--muted);line-height:1.5">已對齊拍子、校正延遲；要量化也可以在 DAW 裡做。</span>
     </div>
 
     <div class="card" style="padding:12px 16px;gap:10px">
@@ -2832,7 +2904,7 @@ async function renderExport(seq, takeId) {
       </label>
     </div>
 
-    <div class="notice-banner notice-info">在 Logic：兩個檔一起拖到第 1 小節開頭；問是否匯入速度時選「匯入」。</div>
+    <div class="notice-banner notice-info" id="export-howto" style="flex-direction:column;align-items:flex-start;gap:4px"></div>
 
     <div id="export-actions" style="margin-top:auto;display:grid;grid-template-columns:${shareSupported ? 'repeat(2,minmax(0,1fr))' : '1fr'};gap:10px">
       <button type="button" id="export-download-btn" class="${shareSupported ? 'btn-outline' : 'btn-primary'}" style="min-height:52px;font-size:15px;padding:0 10px;white-space:nowrap">${SVG_ICONS.download}下載</button>
@@ -2850,6 +2922,34 @@ async function renderExport(seq, takeId) {
   function persistPrefs() {
     settings = updateSettings({ exportPrefs: prefs });
   }
+
+  const howtoEl = document.getElementById('export-howto');
+  const bpmText = fmtBpm(take.bpm);
+  const HOWTO = {
+    logic: ['<strong>在 Logic</strong>', `兩個檔一起拖到第 1 小節開頭；問是否匯入速度時選「匯入」，專案就會變成 ${bpmText} BPM。`],
+    cubase: ['<strong>在 Cubase</strong>',
+      '用「檔案 › 匯入 › MIDI 檔案」開成新專案，會直接套用 MIDI 裡的速度與拍號。',
+      '要匯入已經開著的專案：先到「偏好設定 › MIDI › MIDI 檔案」取消勾選「合併時忽略主軌事件」（Ignore Master Track Events on Merge），速度才會帶進來；不然請把專案速度手動設成 ' + bpmText + ' BPM。',
+      'WAV 拖到第 1 小節開頭，和 MIDI 對齊。'],
+    garageband: ['<strong>在 GarageBand</strong>',
+      `Mac：先把專案速度設成 ${bpmText} BPM、拍號設成 ${take.timeSig ? `${take.timeSig.num}/${take.timeSig.den}` : '4/4'}，再把兩個檔拖到第 1 小節開頭（拖進現有專案不會帶入 MIDI 的速度）。`,
+      `iPhone／iPad：先存到「檔案」App；在 GarageBand 把歌曲速度設成 ${bpmText}、段落長度設為「自動」，再從循環瀏覽器的「檔案」匯入。`],
+  };
+  function renderHowto() {
+    const lines = HOWTO[prefs.target] || HOWTO.logic;
+    howtoEl.innerHTML = lines.map((l) => `<span style="line-height:1.55">${l}</span>`).join('');
+  }
+  renderHowto();
+  document.querySelectorAll('#export-target-group .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      prefs.target = btn.dataset.target;
+      document.querySelectorAll('#export-target-group .seg-btn').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b === btn));
+      });
+      renderHowto();
+      persistPrefs();
+    });
+  });
 
   document.querySelectorAll('#export-quantize-group .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
