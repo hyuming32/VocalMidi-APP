@@ -295,6 +295,69 @@ function buildFileBase(title, bpm) {
  *   fileBase: string
  * }} 處理結果
  */
+/**
+ * 把滑音造成的短碎音併進相鄰的主音。
+ * 唱歌時常從下方滑上目標音（scoop），或在句尾往下掉（fall），
+ * 轉音符時這一小段會被切成一個獨立的短音。規則（全部符合才合併）：
+ * - 碎音長度 ≤ maxSec，且 ≤ 主音長度 × maxRatio（0.5）；
+ * - 與主音緊接（間隔 ≤ maxGap 秒）；
+ * - 與主音相差 1 ～ maxSemitones 個半音；
+ * - 有提供音高曲線時：碎音內的音高要「一直在滑」（穩定幀比例 < maxStable），
+ *   這樣快歌裡真正唱出來的短音（音高是平的）不會被誤併。
+ * 碎音在主音前面 → 主音起點提前到碎音起點；在後面 → 主音終點延到碎音終點。
+ * 真正的短經過音通常與前後音長度相近，比例條件會讓它保留。
+ * @param {Array<{start:number,end:number,pitch:number,velocity:number}>} notes
+ * @returns {Array<{start:number,end:number,pitch:number,velocity:number}>}
+ */
+export function mergeSlides(notes, curve = null, { maxSec = 0.2, maxRatio = 0.5, maxGap = 0.03, maxSemitones = 2, maxStable = 0.5 } = {}) {
+  const out = notes.map((n) => ({ ...n })).sort((a, b) => a.start - b.start);
+  const dur = (n) => n.end - n.start;
+  // 碎音內相鄰有聲幀音高變化 < 0.04 半音／10 ms 的比例；沒有曲線時視為 0（不檢查）
+  const stableRatio = (n) => {
+    if (!curve?.times?.length) return 0;
+    let prev = NaN, stable = 0, total = 0;
+    for (let i = 0; i < curve.times.length; i++) {
+      const t = curve.times[i];
+      if (t < n.start) continue;
+      if (t > n.end) break;
+      const m = curve.midi[i];
+      if (Number.isFinite(m) && Number.isFinite(prev)) {
+        total++;
+        if (Math.abs(m - prev) < 0.04) stable++;
+      }
+      prev = m;
+    }
+    return total ? stable / total : 0;
+  };
+  const isFragment = (frag, main) => {
+    const diff = Math.abs(frag.pitch - main.pitch);
+    return diff >= 1 && diff <= maxSemitones && dur(frag) <= maxSec && dur(frag) <= dur(main) * maxRatio &&
+      stableRatio(frag) < maxStable;
+  };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < out.length; i++) {
+      const frag = out[i], next = out[i + 1], prev = out[i - 1];
+      // 滑上：碎音在前、主音在後（優先，因為起點對拍比較重要）
+      if (next && next.start - frag.end <= maxGap && isFragment(frag, next)) {
+        next.start = frag.start;
+        out.splice(i, 1);
+        changed = true;
+        break;
+      }
+      // 句尾下滑：主音在前、碎音在後
+      if (prev && frag.start - prev.end <= maxGap && isFragment(frag, prev)) {
+        prev.end = frag.end;
+        out.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 export function processTake(samples, rate, {
   bpm = 120,
   timeSig = { num: 4, den: 4 },
@@ -324,6 +387,7 @@ export function processTake(samples, rate, {
   const curve = analyzeTake(trimmed, rate, { noiseDb });
   const transcribed = transcribe(curve);
   let notes = refineOnsets(transcribed.notes, curve, { noiseDb });
+  notes = mergeSlides(notes, curve);
   if (quantizeOpts) {
     notes = quantize(notes, bpm, { ...quantizeOpts, firstBeat: 0 });
   }
