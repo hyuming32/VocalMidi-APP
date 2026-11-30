@@ -19,6 +19,7 @@ import { createMetronomeButton, createTransportMetronome } from './src/ui/metron
 import { createPitchCanvas } from './src/ui/pitchCanvas.js';
 import { createRangeTestKeyboard, renderVocalRangeSelector } from './src/ui/rangeChart.js';
 import { SingPianoRoll } from './src/ui/singPianoRoll.js';
+import { createTimeScrollbar } from './src/ui/timeScrollbar.js';
 import {
   MicPermissionError,
   SingRecorder,
@@ -76,6 +77,7 @@ if ('serviceWorker' in navigator) {
 // ---------- 共用小工具 ----------
 
 const SVG_ICONS = {
+  micOrange: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line></svg>`,
   back: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2f6fed" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 6 9 12 15 18"></polyline></svg>`,
   gear: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#3b4456" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`,
   mic: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#2f6fed" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line></svg>`,
@@ -209,7 +211,21 @@ async function renderHome(seq) {
 
     <div id="home-unfinished-wrap" class="hidden"></div>
 
-    <div class="card card-lg">
+    <a href="#range-test" id="home-range-test-link" class="card home-step-card is-first">
+      <span class="home-step-badge">第一步</span>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:48px;height:48px;border-radius:12px;background:#fff1e6;display:flex;align-items:center;justify-content:center;flex-shrink:0">${SVG_ICONS.micOrange}</div>
+        <div style="display:flex;flex-direction:column;gap:2px;flex:1">
+          <span style="font-size:19px;font-weight:700;color:#b45309">先試唱測音域</span>
+          <span id="home-range-sub" style="font-size:13px;color:#9a3412;line-height:1.5">測出你的最低音和最高音，伴奏琴會從你的最低音開始排</span>
+        </div>
+        <span style="color:#b45309">${SVG_ICONS.chevronRight}</span>
+      </div>
+    </a>
+
+
+    <div class="card card-lg home-step-card">
+      <span class="home-step-badge is-blue">第二步</span>
       <div style="display:flex;align-items:center;gap:12px">
         <div style="width:48px;height:48px;border-radius:12px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;flex-shrink:0">${SVG_ICONS.mic}</div>
         <div style="display:flex;flex-direction:column;gap:2px">
@@ -224,15 +240,6 @@ async function renderHome(seq) {
       </ul>
       <a href="#setup" id="home-start-btn" class="btn-primary">開始</a>
     </div>
-
-    <a href="#range-test" id="home-range-test-link" class="card" style="flex-direction:row;align-items:center;gap:12px;padding:16px 20px;color:var(--ink)">
-      <div style="width:40px;height:40px;border-radius:10px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;flex-shrink:0">${SVG_ICONS.mic}</div>
-      <div style="display:flex;flex-direction:column;gap:2px;flex:1">
-        <span style="font-size:15px;font-weight:700">試唱測音域</span>
-        <span id="home-range-sub" style="font-size:12px;color:var(--muted);line-height:1.5">測出你的最低音和最高音，伴奏琴會從你的最低音開始排</span>
-      </div>
-      ${SVG_ICONS.chevronRight}
-    </a>
 
     <a href="song.html" id="home-song-link" class="card" style="flex-direction:row;align-items:center;gap:12px;padding:16px 20px;color:var(--ink)">
       <div style="width:40px;height:40px;border-radius:10px;background:#f0f1f5;display:flex;align-items:center;justify-content:center;flex-shrink:0">${SVG_ICONS.music}</div>
@@ -257,7 +264,7 @@ async function renderHome(seq) {
     const st = loadSettings();
     const sub = document.getElementById('home-range-sub');
     if (sub && st.myRange && Array.isArray(st.myRange.raw)) {
-      sub.textContent = `我的音域 ${noteName(st.myRange.raw[0])}–${noteName(st.myRange.raw[1])}・點這裡重測`;
+      sub.textContent = `已測：我的音域 ${noteName(st.myRange.raw[0])}–${noteName(st.myRange.raw[1])}・點這裡重測`;
     }
   }
 
@@ -2415,6 +2422,7 @@ async function renderEdit(seq, takeId) {
       <div class="roll-canvas-wrap">
         <canvas id="edit-roll-canvas" class="roll-canvas" aria-label="鋼琴捲簾"></canvas>
       </div>
+      <div id="edit-time-scroll" class="edit-time-scroll"></div>
       <div id="edit-float-bar" class="edit-float-bar">
         <button type="button" class="edit-btn" data-op="semiUp">▲半音</button>
         <button type="button" class="edit-btn" data-op="semiDown">▼半音</button>
@@ -2642,12 +2650,16 @@ async function renderEdit(seq, takeId) {
   });
   player.mode = playMode;
 
+  let timeScroll = null;
   roll = new SingPianoRoll(rollCanvasEl, {
     editor,
     curve: { midi: curveMidi, frameSeconds: curveDt },
     duration,
     bpm,
     timeSig,
+    onViewChange() {
+      timeScroll?.update();
+    },
     onChange() {
       updateEditButtons();
       syncPianoAt(roll.playhead);
@@ -2666,6 +2678,7 @@ async function renderEdit(seq, takeId) {
       updateEditButtons();
     },
   });
+  timeScroll = createTimeScrollbar(document.getElementById('edit-time-scroll'), { roll, bpm, timeSig });
 
   function updateEditButtons() {
     const sel = [...roll.selected].filter((i) => i >= 0 && i < editor.notes.length);
@@ -2805,6 +2818,7 @@ async function renderEdit(seq, takeId) {
     if (saveTimer) void flushSave();
     editMetronome?.dispose();
     player.dispose();
+    timeScroll?.dispose();
     roll.dispose();
     pianoCtrl.dispose();
   };

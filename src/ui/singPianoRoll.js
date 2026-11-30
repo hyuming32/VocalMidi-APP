@@ -12,7 +12,50 @@ export class SingPianoRoll extends PianoRoll {
     this.timeSig = options.timeSig || { num: 4, den: 4 };
     this._longPressTimer = null;
     this._longPressHandled = false;
+    this.onViewChange = options.onViewChange || null;
     this._setupMultiSelectTouch();
+    this._setupStudioWheel();
+  }
+
+  /**
+   * 滾輪操作照 SingPitch Studio：圖內滾輪縮放時間軸（以游標處為中心）；
+   * 左側音名區滾輪縮放音高範圍；左右滑（或 Shift＋滾輪）平移時間。
+   */
+  _setupStudioWheel() {
+    const c = this.canvas;
+    c.removeEventListener('wheel', this._onWheel);
+    this._onWheel = (e) => {
+      e.preventDefault();
+      const rect = c.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = e.clientX - rect.left;
+      const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      if (x < 32) {
+        const mid = this.pitchBottom + this.pitchSpan / 2;
+        this.pitchSpan = clampN(Math.round(this.pitchSpan * (1 + e.deltaY * 0.002)), 6, 48);
+        this.pitchBottom = mid - this.pitchSpan / 2;
+      } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        const d = e.shiftKey ? e.deltaY : e.deltaX;
+        this.viewStart += (d / rect.width) * this.viewSpan;
+      } else {
+        const frac = clampN(x / rect.width, 0, 1);
+        const anchor = this.viewStart + frac * this.viewSpan;
+        const newSpan = clampN(this.viewSpan * (1 + e.deltaY * 0.002), this.minSpan, this.maxSpan);
+        this.viewStart = anchor - frac * newSpan;
+        this.viewSpan = newSpan;
+      }
+      this._clampView();
+      this.scheduleDraw();
+    };
+    c.addEventListener('wheel', this._onWheel, { passive: false });
+  }
+
+  /** 設定可視時間範圍（給時間軸拉桿與縮放鈕用） */
+  setView(start, span) {
+    this.viewSpan = span;
+    this.viewStart = start;
+    this._clampView();
+    this.scheduleDraw();
   }
 
   _setupMultiSelectTouch() {
@@ -144,5 +187,6 @@ export class SingPianoRoll extends PianoRoll {
     }
 
     g.restore();
+    this.onViewChange?.();
   }
 }
