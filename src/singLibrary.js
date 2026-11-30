@@ -31,6 +31,7 @@ function toSummary(take) {
     timeSig: take.timeSig,
     durationSec: take.durationSec,
     noteCount: Array.isArray(take.notes) ? take.notes.length : (take.noteCount ?? 0),
+    clipCount: Number.isFinite(take.clipCount) ? take.clipCount : 0,
   };
 }
 
@@ -110,6 +111,7 @@ export async function saveTake(take) {
       : { times: new Float64Array(0), midi: new Float64Array(0), rmsDb: new Float64Array(0) },
     key: take.key ? { ...take.key } : null,
     tuning: Number.isFinite(take.tuning) ? take.tuning : 0,
+    clipCount: Math.max(0, Math.round(Number(take.clipCount) || 0)),
   };
 
   await putData(audioKey(id), { trimmed, rate });

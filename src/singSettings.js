@@ -2,6 +2,9 @@
  * 「唱歌轉 MIDI」設定讀寫模組（localStorage），含預設值、舊資料／壞資料容錯與色差判斷。
  */
 
+import { RANGES } from './range/notes.js';
+import { MY_RANGE_NAME } from './range/vocalRange.js';
+
 export const SETTINGS_STORAGE_KEY = 'vocalmidi.sing.settings.v1';
 
 /** 定位線預設色票 */
@@ -33,7 +36,17 @@ export const DEFAULT_SETTINGS = Object.freeze({
   bpm: 96,
   timeSig: { num: 4, den: 4 },
   countInBars: 1,
-  metronome: { enabled: true, volume: 0.8 },
+  metronome: { enabled: true, volume: 0.8, onlyCountIn: false },
+  rangeName: '完整 C2–C6',
+  myRange: null,
+  pianoOctaveShift: 0,
+  pianoSoundEnabled: true,
+  pianoDrawer: {
+    recordPortrait: null,
+    recordLandscape: null,
+    editPortrait: null,
+    editLandscape: null,
+  },
   calibration: { speaker: null },
   exportPrefs: {
     quantize: 0,
@@ -142,6 +155,43 @@ function normalizeCalibrationEntry(raw) {
   };
 }
 
+function normalizeMyRange(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!Number.isFinite(raw.low) || !Number.isFinite(raw.high)) return null;
+  const low = Math.round(raw.low);
+  const high = Math.round(raw.high);
+  if (low < 21 || high > 108 || low > high) return null;
+  if (!Array.isArray(raw.raw) || raw.raw.length !== 2) return null;
+  const r0 = Math.round(Number(raw.raw[0]));
+  const r1 = Math.round(Number(raw.raw[1]));
+  if (!Number.isFinite(r0) || !Number.isFinite(r1) || r0 < 21 || r1 > 108 || r0 > r1) return null;
+  const method = raw.method === 'glide' ? 'glide' : raw.method === 'twoNotes' ? 'twoNotes' : null;
+  const voice = raw.voice === 'male' ? 'male' : raw.voice === 'normal' ? 'normal' : null;
+  const measuredAt = typeof raw.measuredAt === 'string' ? raw.measuredAt : null;
+  if (!method || !voice || !measuredAt) return null;
+  return { low, high, raw: [r0, r1], method, voice, measuredAt };
+}
+
+function normalizeDrawerEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const collapsed = typeof raw.collapsed === 'boolean' ? raw.collapsed : false;
+  const ratio = Number(raw.ratio);
+  return {
+    collapsed,
+    ratio: Number.isFinite(ratio) ? Math.max(0.15, Math.min(0.85, Math.round(ratio * 1000) / 1000)) : null,
+  };
+}
+
+function normalizePianoDrawer(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    recordPortrait: normalizeDrawerEntry(src.recordPortrait),
+    recordLandscape: normalizeDrawerEntry(src.recordLandscape),
+    editPortrait: normalizeDrawerEntry(src.editPortrait),
+    editLandscape: normalizeDrawerEntry(src.editLandscape),
+  };
+}
+
 /**
  * 將任意輸入物件正規化為完整的設定物件，缺失或型別不正確的欄位自動回退為預設值。
  * @param {unknown} raw
@@ -153,6 +203,16 @@ export function normalizeSettings(raw) {
 
   const met = src.metronome && typeof src.metronome === 'object' ? src.metronome : {};
   const metVol = Number(met.volume);
+  const myRange = normalizeMyRange(src.myRange);
+  const rangeName =
+    typeof src.rangeName === 'string' &&
+    (src.rangeName in RANGES || (src.rangeName === MY_RANGE_NAME && myRange !== null))
+      ? src.rangeName
+      : d.rangeName;
+  const octShiftRaw = Number(src.pianoOctaveShift);
+  const pianoOctaveShift = Number.isFinite(octShiftRaw)
+    ? Math.max(-4, Math.min(4, Math.round(octShiftRaw)))
+    : d.pianoOctaveShift;
 
   const cal = src.calibration && typeof src.calibration === 'object' ? src.calibration : {};
   const exp = src.exportPrefs && typeof src.exportPrefs === 'object' ? src.exportPrefs : {};
@@ -174,7 +234,17 @@ export function normalizeSettings(raw) {
       enabled: typeof met.enabled === 'boolean' ? met.enabled : d.metronome.enabled,
       volume:
         Number.isFinite(metVol) ? Math.max(0, Math.min(1, metVol)) : d.metronome.volume,
+      onlyCountIn:
+        typeof met.onlyCountIn === 'boolean' ? met.onlyCountIn : d.metronome.onlyCountIn,
     },
+    rangeName,
+    myRange,
+    pianoOctaveShift,
+    pianoSoundEnabled:
+      typeof src.pianoSoundEnabled === 'boolean'
+        ? src.pianoSoundEnabled
+        : d.pianoSoundEnabled,
+    pianoDrawer: normalizePianoDrawer(src.pianoDrawer),
     calibration: {
       speaker: normalizeCalibrationEntry(cal.speaker),
     },
@@ -251,6 +321,10 @@ export function updateSettings(patch, storage = defaultStorage()) {
     metronome: {
       ...current.metronome,
       ...(patch?.metronome || {}),
+    },
+    pianoDrawer: {
+      ...current.pianoDrawer,
+      ...(patch?.pianoDrawer || {}),
     },
     calibration: {
       ...current.calibration,

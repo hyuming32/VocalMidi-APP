@@ -93,7 +93,9 @@ button:disabled {
 
 .page-edit,
 .page-record {
-  padding: 14px 20px 18px;
+  height: 100dvh;
+  min-height: 0;
+  padding: 14px 20px calc(18px + env(safe-area-inset-bottom, 0px));
   gap: 10px;
 }
 
@@ -695,11 +697,23 @@ button:disabled {
   display: contents;
 }
 
-.rec-topbar { order: 1; }
-.pitch-canvas-wrap { order: 2; }
-.rec-piano-mount { order: 3; }
+.rec-topbar { order: 1; flex-shrink: 0; }
+.pitch-canvas-wrap {
+  order: 2;
+  flex: 1;
+  min-height: 82px;
+  display: flex;
+  flex-direction: column;
+}
+.pitch-canvas-wrap .pitch-canvas {
+  flex: 1;
+  height: 100%;
+  min-height: 82px;
+}
+.rec-piano-mount { order: 3; flex-shrink: 0; }
 .rec-meter-row {
   order: 4;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -728,6 +742,7 @@ button:disabled {
 
 .edit-title-row {
   order: 1;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -736,6 +751,7 @@ button:disabled {
 
 .chip-row {
   order: 2;
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -744,6 +760,7 @@ button:disabled {
 
 .edit-play-row {
   order: 3;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -751,6 +768,7 @@ button:disabled {
 
 .edit-subinfo {
   order: 4;
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   font-size: 12px;
@@ -761,15 +779,34 @@ button:disabled {
 
 .edit-roll-stage {
   order: 5;
+  flex: 1;
+  min-height: 110px;
+  display: flex;
+  flex-direction: column;
   position: relative;
+}
+
+.edit-roll-stage .roll-canvas-wrap {
+  flex: 1;
+  min-height: 110px;
+  display: flex;
+  flex-direction: column;
+}
+
+.edit-roll-stage .roll-canvas {
+  flex: 1;
+  height: 100%;
+  min-height: 110px;
 }
 
 .edit-piano-mount {
   order: 6;
+  flex-shrink: 0;
 }
 
 .edit-grid {
   order: 7;
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
@@ -777,11 +814,13 @@ button:disabled {
 
 .edit-export-cta {
   order: 8;
-  margin-top: auto;
+  flex-shrink: 0;
+  margin-top: 0;
 }
 
 .edit-empty-hint {
   order: 4;
+  flex-shrink: 0;
 }
 
 .stop-circle-btn {
@@ -956,7 +995,7 @@ button:disabled {
   }
 
   .rec-status-row {
-    flex: 1;
+    flex: 0 0 auto;
     min-width: 0;
     min-height: 40px;
   }
@@ -1140,5 +1179,703 @@ button:disabled {
     padding: 0 6px;
     font-size: 12px;
     white-space: nowrap;
+  }
+}
+
+/* ---------- singmidi v2 新增元件樣式 ---------- */
+
+/* 準備／錄音／暫停 頂列狀態膠囊 */
+.rec-state-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.rec-state-pill .rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.rec-state-pill.is-ready { background: #eef0f5; color: #3b4456; }
+.rec-state-pill.is-ready .rec-dot { background: #8a93a6; }
+.rec-state-pill.is-recording { background: #fde8e8; color: #b42323; }
+.rec-state-pill.is-recording .rec-dot { background: #d93838; }
+.rec-state-pill.is-paused { background: #fff4d6; color: #7a5200; }
+.rec-state-pill.is-paused .rec-dot { background: #e8b400; }
+
+/* 節拍器控制卡片與 TransportBar「− [擺錘＋BPM] ＋」 */
+.rec-metro-card {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 10px 14px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rec-metro-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.rec-metro-sub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.rec-metro-vol-label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  min-width: 120px;
+  white-space: nowrap;
+}
+.rec-metro-vol-label input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  accent-color: var(--accent);
+}
+.rec-only-countin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-sub);
+  min-height: 30px;
+  cursor: pointer;
+}
+.rec-only-countin input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.metro-transport {
+  height: 48px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+.metro-transport.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.metro-step-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  font-size: 22px;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.metro-step-btn:disabled {
+  color: #a5afc1;
+  opacity: 1;
+}
+.metro-mid-btn {
+  height: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.metro-bpm-input {
+  width: 68px;
+  height: 34px;
+  font-size: 17px;
+  font-weight: 700;
+  text-align: center;
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+}
+
+/* 錄音頁小節＋拍點指示（Inline 版，放在節拍器旁） */
+.rec-beat-inline {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rec-beat-inline .beat-bar-num {
+  font-size: 22px;
+  font-weight: 700;
+  min-width: 20px;
+  text-align: center;
+}
+.rec-beat-inline .beat-boxes {
+  flex: 1;
+  display: grid;
+  gap: 5px;
+}
+.rec-beat-inline .beat-box {
+  height: 26px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+/* 暫停中疊加在音高面板上的兩個標籤 */
+.pitch-pause-badge-top {
+  position: absolute;
+  left: 36px;
+  top: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(232, 180, 0, 0.95);
+  color: #1d2433;
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+}
+.pitch-pause-badge-bottom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid #64748b;
+  color: #e7eaf2;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* 音量條與 Peak 燈號 */
+.meter-track-peak {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: #e3e7ef;
+  overflow: hidden;
+  flex: 1;
+}
+.meter-tick-6db {
+  position: absolute;
+  left: 75%;
+  top: 0;
+  width: 1px;
+  height: 8px;
+  background: #8a93a6;
+}
+.peak-led {
+  width: 14px;
+  height: 14px;
+  border-radius: 7px;
+  background: #cbd5e1;
+  flex-shrink: 0;
+  transition: background 80ms ease;
+}
+.peak-led.is-green {
+  background: #22c55e;
+  box-shadow: 0 0 8px 2px rgba(34, 197, 94, 0.6);
+}
+.peak-led.is-yellow {
+  background: #facc15;
+  box-shadow: 0 0 8px 2px rgba(250, 204, 21, 0.7);
+}
+.peak-led.is-red {
+  background: #e5383b;
+  box-shadow: 0 0 8px 2px rgba(229, 56, 59, 0.75);
+}
+.clip-count-text {
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 44px;
+  font-variant-numeric: tabular-nums;
+}
+.clip-count-text.has-clip {
+  color: var(--danger-ink);
+  font-weight: 700;
+}
+
+/* 錄音頁底部控制區（準備／錄音／暫停） */
+.rec-actions-v2 {
+  order: 6;
+  flex-shrink: 0;
+  margin-top: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-around;
+  gap: 12px;
+  padding-top: 4px;
+}
+.rec-circle-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--ink-sub);
+  font-size: 13px;
+  font-weight: 700;
+}
+.rec-circle-wrap.is-danger-label {
+  color: var(--danger-ink);
+}
+.rec-main-circle {
+  width: 78px;
+  height: 78px;
+  border-radius: 39px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rec-sub-circle {
+  width: 60px;
+  height: 60px;
+  border-radius: 30px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rec-red-dot {
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+  background: #d93838;
+  display: block;
+}
+.rec-dark-square {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: #1d2433;
+  display: block;
+}
+
+/* 伴奏琴（對音鋼琴 v2） */
+.accom-piano-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.accom-handle {
+  height: 24px;
+  min-height: 24px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.accom-handle-line {
+  flex: 1;
+  height: 1px;
+  background: #d5dae3;
+}
+.accom-handle-pill {
+  width: 44px;
+  height: 5px;
+  border-radius: 3px;
+  background: #a5afc1;
+  flex-shrink: 0;
+}
+.accom-handle-pill.is-collapsed {
+  background: var(--accent);
+}
+.accom-handle-text {
+  font-size: 10px;
+  color: var(--muted-light);
+  white-space: nowrap;
+}
+.accom-body {
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--piano-bg);
+}
+.accom-body.is-collapsed {
+  border-radius: 8px;
+}
+.accom-mini-strip {
+  height: 18px;
+  overflow: hidden;
+}
+.accom-mini-strip .accom-kbd-svg {
+  width: 100%;
+  height: 18px;
+  display: block;
+}
+.accom-port-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 2px;
+  background: var(--piano-bg);
+}
+.accom-port-title {
+  font-size: 11px;
+  color: #cbd5e1;
+  flex: 1;
+  text-align: center;
+}
+.accom-oct-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.accom-oct-btn {
+  width: 40px;
+  height: 34px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid #3a4252;
+  background: #242b38;
+  color: #e7eaf2;
+  font-size: 14px;
+  padding: 0;
+}
+.accom-range-text {
+  text-align: center;
+  color: #e7eaf2;
+  font-size: 13px;
+  font-weight: 700;
+}
+.accom-sound-btn {
+  width: 44px;
+  height: 34px;
+  min-width: 44px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid #3a4252;
+  background: #242b38;
+  padding: 0;
+}
+.accom-sound-led {
+  width: 12px;
+  height: 12px;
+  border-radius: 6px;
+  background: #4b5870;
+  border: 1.5px solid #64748b;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.accom-sound-btn.is-on .accom-sound-led {
+  background: #5cda9a;
+  border-color: #5cda9a;
+  box-shadow: 0 0 6px 1px rgba(92, 218, 154, 0.75);
+}
+.accom-port-stage {
+  background: var(--piano-bg);
+  padding: 6px 0 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.accom-port-stack {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+}
+.accom-kbd-bevel {
+  border-radius: 6px;
+  overflow: hidden;
+  border-top: 5px solid #0b0e14;
+  box-shadow: 0 2px 0 #0b0e14, 0 3px 6px rgba(0, 0, 0, 0.45);
+}
+.accom-kbd-svg {
+  display: block;
+  max-width: 100%;
+}
+.accom-chassis-bar {
+  height: 20px;
+  margin: 5px -12px;
+  background: linear-gradient(#232a38, #1a1f2b);
+  border-top: 1px solid #2f3747;
+  border-bottom: 1px solid #0b0e14;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  font-size: 10px;
+  color: var(--muted-light);
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.accom-body.is-landscape {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+}
+.accom-land-side {
+  width: 92px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.accom-land-sub {
+  color: var(--muted-light);
+  font-size: 10px;
+  text-align: center;
+}
+
+/* 音域頁與試唱測音域 (#range, #range-test) */
+.range-kbd-frame {
+  background: #141820;
+  border-radius: 10px;
+  padding: 6px 6px 8px;
+}
+.range-kbd-wrap {
+  position: relative;
+  border-radius: 4px;
+  overflow: hidden;
+  border-top: 4px solid #0b0e14;
+  aspect-ratio: 3100 / 310;
+}
+.range-kbd-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.range-kbd-goal-strip {
+  position: absolute;
+  top: 0;
+  height: 5px;
+  background: #2f6fed;
+  pointer-events: none;
+}
+.range-kbd-needle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  transform: translateX(-50%);
+  background: var(--needle-color, #facc15);
+  box-shadow: 0 0 0 1px #ffffff;
+  pointer-events: none;
+}
+.range-kbd-needle-head {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 7px solid var(--needle-color, #facc15);
+}
+.range-kbd-bottom-track {
+  position: relative;
+  height: 10px;
+  margin-top: 5px;
+}
+.range-kbd-bottom-fill {
+  position: absolute;
+  top: 0;
+  height: 10px;
+  border-radius: 5px;
+  background: #34a853;
+}
+.range-bars-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px;
+}
+.range-bar-row {
+  position: relative;
+  height: 30px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+.range-bar-pill {
+  position: absolute;
+  top: 3px;
+  height: 24px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  padding: 0 6px;
+}
+.range-bar-pill.is-dark {
+  color: #1d2433;
+}
+.range-bar-pill.is-selected {
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2f6fed;
+}
+.range-bar-sub {
+  font-size: 9px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+.range-progress-track {
+  height: 10px;
+  border-radius: 5px;
+  background: #e3e7ef;
+  overflow: hidden;
+  width: 100%;
+}
+.range-progress-fill {
+  height: 10px;
+  background: var(--accent);
+  width: 0%;
+  transition: width 80ms linear;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .rec-topbar {
+    gap: 8px;
+  }
+  .rec-metro-card {
+    background: transparent;
+    box-shadow: none;
+    padding: 0;
+    border-radius: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+  }
+  .rec-metro-top {
+    flex: 1;
+    min-width: 0;
+    gap: 8px;
+  }
+  #rec-metro-hint {
+    display: none;
+  }
+  .rec-beat-inline {
+    min-width: 126px;
+    gap: 6px;
+  }
+  .rec-beat-inline .beat-bar-num {
+    font-size: 18px;
+    min-width: 16px;
+  }
+  .rec-beat-inline .beat-boxes {
+    gap: 4px;
+  }
+  .rec-beat-inline .beat-box {
+    height: 24px;
+    min-width: 22px;
+  }
+  .rec-metro-sub {
+    flex-wrap: nowrap;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .rec-metro-vol-label {
+    width: 108px;
+    min-width: 108px;
+    flex: 0 0 108px;
+    font-size: 12px;
+    gap: 6px;
+  }
+  .rec-only-countin {
+    white-space: nowrap;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .metro-transport {
+    height: 44px;
+  }
+  .metro-step-btn {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+  .metro-mid-btn {
+    height: 40px;
+    min-height: 40px;
+    font-size: 18px;
+    padding: 0 5px;
+    gap: 4px;
+  }
+  .rec-actions-v2 {
+    order: 1;
+    margin-top: 0;
+    padding-top: 0;
+    gap: 8px;
+    align-items: flex-end;
+    justify-content: center;
+    width: 100%;
+  }
+  .rec-actions-v2 .rec-main-circle {
+    width: 58px;
+    height: 58px;
+  }
+  .rec-actions-v2 .rec-sub-circle {
+    width: 44px;
+    height: 44px;
+  }
+  .rec-actions-v2 .rec-red-dot {
+    width: 24px;
+    height: 24px;
+  }
+  .rec-actions-v2 .rec-dark-square {
+    width: 18px;
+    height: 18px;
+  }
+  .rec-side {
+    width: 176px;
+  }
+  .rec-meter-row {
+    width: 172px;
   }
 }

@@ -119,19 +119,24 @@ export class Metronome {
     };
     this.countInBars = Math.max(0, Math.round(options.countInBars ?? 1));
     this.enabled = options.enabled !== undefined ? Boolean(options.enabled) : true;
+    this.onlyCountIn = Boolean(options.onlyCountIn);
     this.volume = clamp01(options.volume ?? 0.8);
     this.onBeat = options.onBeat ?? null;
 
     this.accentBuffer = createClickBuffer(ctx, true);
     this.normalBuffer = createClickBuffer(ctx, false);
 
-    // masterGain 控制總音量；postGain 控制預備拍結束後是否靜音
+    // masterGain 控制總音量；countInGain 控制預備拍；postGain 控制預備拍結束後是否靜音
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.volume;
     this.masterGain.connect(ctx.destination);
 
+    this.countInGain = ctx.createGain();
+    this.countInGain.gain.value = this.enabled ? 1 : 0;
+    this.countInGain.connect(this.masterGain);
+
     this.postGain = ctx.createGain();
-    this.postGain.gain.value = this.enabled ? 1 : 0;
+    this.postGain.gain.value = this.enabled && !this.onlyCountIn ? 1 : 0;
     this.postGain.connect(this.masterGain);
 
     this.t0 = 0;
@@ -145,10 +150,13 @@ export class Metronome {
   /**
    * 從指定的 AudioContext 時刻 t0 開始排程節拍器。
    * @param {number} t0 第一下 click 的排程時刻（ctx.currentTime 基準）
-   * @param {{ offsetSec?: number }} [options] 起始偏移秒數（用於從歌曲中途開始播放）
+   * @param {{ offsetSec?: number, countInBars?: number }} [options] 起始偏移秒數與預備拍小節數覆寫
    */
-  start(t0, { offsetSec = 0 } = {}) {
+  start(t0, { offsetSec = 0, countInBars } = {}) {
     this.stop();
+    if (countInBars !== undefined) {
+      this.countInBars = Math.max(0, Math.round(countInBars));
+    }
     this.t0 = t0;
     const interval = clickIntervalSec(this.bpm, this.timeSig);
     this.nextIndex = offsetSec > 0 ? Math.max(0, Math.ceil((offsetSec - 1e-4) / interval)) : 0;
@@ -157,10 +165,28 @@ export class Metronome {
     this.timerId = setInterval(() => this.scheduleAhead(), LOOKAHEAD_MS);
   }
 
-  /** 即時切換預備拍之後的節拍器開關（不影響排程與時間軸） */
+  /** 即時切換節拍器開關（不影響排程與時間軸） */
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
-    this.postGain.gain.setValueAtTime(this.enabled ? 1 : 0, this.ctx.currentTime);
+    const now = this.ctx.currentTime;
+    this.countInGain.gain.setValueAtTime(this.enabled ? 1 : 0, now);
+    this.postGain.gain.setValueAtTime(this.enabled && !this.onlyCountIn ? 1 : 0, now);
+  }
+
+  /** 即時切換「只響預備拍」（勾選後預備拍結束即靜音） */
+  setOnlyCountIn(onlyCountIn) {
+    this.onlyCountIn = Boolean(onlyCountIn);
+    this.postGain.gain.setValueAtTime(this.enabled && !this.onlyCountIn ? 1 : 0, this.ctx.currentTime);
+  }
+
+  /** 更新 BPM（試聽模式執行中會從下一拍重新排程） */
+  setBpm(bpm) {
+    const next = Number(bpm);
+    if (!Number.isFinite(next) || next <= 0) return;
+    this.bpm = next;
+    if (this.running && this.countInBars === 0) {
+      this.start(this.ctx.currentTime + 0.04, { offsetSec: 0, countInBars: 0 });
+    }
   }
 
   /** 即時調整節拍器音量（0–1） */
@@ -190,7 +216,7 @@ export class Metronome {
 
       const src = this.ctx.createBufferSource();
       src.buffer = accent ? this.accentBuffer : this.normalBuffer;
-      src.connect(isCountIn ? this.masterGain : this.postGain);
+      src.connect(isCountIn ? this.countInGain : this.postGain);
       this.sources.add(src);
       src.onended = () => this.sources.delete(src);
       src.start(when);
@@ -236,6 +262,7 @@ export class Metronome {
   dispose() {
     this.stop();
     try {
+      this.countInGain.disconnect();
       this.postGain.disconnect();
       this.masterGain.disconnect();
     } catch {

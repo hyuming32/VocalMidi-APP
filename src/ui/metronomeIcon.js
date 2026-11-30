@@ -223,3 +223,280 @@ export function createMetronomeButton(options = {}) {
     },
   };
 }
+
+/**
+ * 建立錄音頁專用的「− [擺錘＋BPM] ＋」節拍器控制組：
+ * - 短按中間：開關節拍器
+ * - 長按中間（非鎖定時）：開啟一位小數 BPM 輸入框（40.0–208.0）
+ * - 鎖定時（錄音中／暫停中）：− ＋ 停用，中間仍可開關聲音
+ * @param {{
+ *   bpm?: number,
+ *   enabled?: boolean,
+ *   locked?: boolean,
+ *   timeSig?: { num: number, den: number },
+ *   onToggle?: () => void,
+ *   onBpmChange?: (bpm: number) => void
+ * }} [options]
+ */
+export function createTransportMetronome(options = {}) {
+  let state = {
+    bpm: options.bpm ?? 96,
+    enabled: options.enabled !== undefined ? Boolean(options.enabled) : true,
+    locked: Boolean(options.locked),
+    timeSig: options.timeSig ?? { num: 4, den: 4 },
+  };
+
+  const wrap = document.createElement('div');
+  wrap.className = 'metro-transport';
+
+  const minusBtn = document.createElement('button');
+  minusBtn.type = 'button';
+  minusBtn.className = 'metro-step-btn';
+  minusBtn.setAttribute('aria-label', '速度減 1');
+  minusBtn.textContent = '−';
+
+  const midBtn = document.createElement('button');
+  midBtn.type = 'button';
+  midBtn.className = 'metro-mid-btn';
+  midBtn.title = '短按：開關節拍器；長按：輸入速度';
+
+  const svg = svgEl('svg', {
+    width: 24,
+    height: 30,
+    viewBox: '0 0 24 30',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  const frame = svgEl('path', {
+    d: 'M8 3.5 L16 3.5 L20.5 27 L3.5 27 Z',
+    stroke: FRAME_COLOR,
+    'stroke-width': 1.6,
+    'stroke-linejoin': 'round',
+  });
+  const centerLine = svgEl('line', {
+    x1: 12,
+    y1: 6,
+    x2: 12,
+    y2: 25,
+    stroke: FRAME_COLOR,
+    'stroke-opacity': 0.35,
+    'stroke-dasharray': '1.8 1.8',
+  });
+  const baseArc = svgEl('path', {
+    d: 'M8.6 27 A3.4 3.4 0 0 1 15.4 27',
+    stroke: FRAME_COLOR,
+    'stroke-width': 1.3,
+  });
+  const pendulum = svgEl('g', { transform: 'rotate(0 12 26)' });
+  const rod = svgEl('line', {
+    x1: 12,
+    y1: 26,
+    x2: 12,
+    y2: 4.5,
+    stroke: ROD_COLOR,
+    'stroke-width': 1.5,
+    'stroke-linecap': 'round',
+  });
+  const weight = svgEl('rect', {
+    x: 9.4,
+    y: weightY(state.bpm),
+    width: 5.2,
+    height: 3.4,
+    rx: 0.8,
+    fill: ACCENT_COLOR,
+  });
+  const topDot = svgEl('circle', {
+    cx: 12,
+    cy: 4.5,
+    r: 2.0,
+    fill: ACCENT_COLOR,
+  });
+  const pivot = svgEl('circle', {
+    cx: 12,
+    cy: 26,
+    r: 1.3,
+    fill: ROD_COLOR,
+  });
+  pendulum.append(rod, weight, topDot, pivot);
+  svg.append(frame, centerLine, baseArc, pendulum);
+
+  const bpmSpan = document.createElement('span');
+  bpmSpan.className = 'metro-bpm-text';
+  midBtn.append(svg, bpmSpan);
+
+  const plusBtn = document.createElement('button');
+  plusBtn.type = 'button';
+  plusBtn.className = 'metro-step-btn';
+  plusBtn.setAttribute('aria-label', '速度加 1');
+  plusBtn.textContent = '＋';
+
+  wrap.append(minusBtn, midBtn, plusBtn);
+
+  function clampBpmVal(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return state.bpm;
+    return Math.max(40, Math.min(208, Math.round(n * 10) / 10));
+  }
+
+  function applyStaticStyle() {
+    const on = state.enabled;
+    wrap.classList.toggle('is-on', on);
+    wrap.classList.toggle('is-locked', state.locked);
+    minusBtn.disabled = state.locked;
+    plusBtn.disabled = state.locked;
+    midBtn.setAttribute('aria-pressed', String(on));
+    const bpmText = clampBpmVal(state.bpm).toFixed(1);
+    bpmSpan.textContent = bpmText;
+    midBtn.setAttribute('aria-label', `節拍器（${on ? '開' : '關'}），速度 ${bpmText} BPM`);
+
+    const fStroke = on ? FRAME_COLOR : OFF_COLOR;
+    const rStroke = on ? ROD_COLOR : OFF_COLOR;
+    const wFill = on ? ACCENT_COLOR : OFF_COLOR;
+
+    frame.setAttribute('stroke', fStroke);
+    centerLine.setAttribute('stroke', fStroke);
+    centerLine.setAttribute('stroke-opacity', on ? '0.35' : '0.25');
+    baseArc.setAttribute('stroke', fStroke);
+    rod.setAttribute('stroke', rStroke);
+    pivot.setAttribute('fill', rStroke);
+    weight.setAttribute('fill', wFill);
+    weight.setAttribute('y', String(weightY(state.bpm)));
+    if (!on) {
+      pendulum.setAttribute('transform', 'rotate(0 12 26)');
+      topDot.setAttribute('r', '1.8');
+      topDot.setAttribute('fill', OFF_COLOR);
+    }
+  }
+
+  function openBpmInlineInput() {
+    if (state.locked) return;
+    if (midBtn.querySelector('input')) return;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'metro-bpm-input';
+    input.min = '40';
+    input.max = '208';
+    input.step = '0.1';
+    input.value = clampBpmVal(state.bpm).toFixed(1);
+    input.setAttribute('aria-label', '輸入 BPM（40.0 至 208.0）');
+
+    bpmSpan.replaceWith(input);
+    input.focus();
+    input.select();
+
+    const finish = (commit) => {
+      if (!input.isConnected) return;
+      if (commit) {
+        const next = Number(input.value);
+        if (Number.isFinite(next) && next >= 40 && next <= 208) {
+          state.bpm = clampBpmVal(next);
+          options.onBpmChange?.(state.bpm);
+        }
+      }
+      input.replaceWith(bpmSpan);
+      applyStaticStyle();
+    };
+
+    input.addEventListener('click', (e) => e.stopPropagation());
+    input.addEventListener('pointerdown', (e) => e.stopPropagation());
+    input.addEventListener('blur', () => finish(true), { once: true });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        input.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+  }
+
+  minusBtn.addEventListener('click', () => {
+    if (state.locked) return;
+    const next = clampBpmVal(state.bpm - 1);
+    state.bpm = next;
+    applyStaticStyle();
+    options.onBpmChange?.(next);
+  });
+
+  plusBtn.addEventListener('click', () => {
+    if (state.locked) return;
+    const next = clampBpmVal(state.bpm + 1);
+    state.bpm = next;
+    applyStaticStyle();
+    options.onBpmChange?.(next);
+  });
+
+  let longPressTimer = null;
+  let longPressFired = false;
+  midBtn.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    longPressFired = false;
+    clearTimeout(longPressTimer);
+    if (!state.locked) {
+      longPressTimer = setTimeout(() => {
+        longPressFired = true;
+        openBpmInlineInput();
+      }, 450);
+    }
+  });
+  const cancelLongPress = () => clearTimeout(longPressTimer);
+  midBtn.addEventListener('pointerup', cancelLongPress);
+  midBtn.addEventListener('pointercancel', cancelLongPress);
+  midBtn.addEventListener('pointerleave', cancelLongPress);
+  midBtn.addEventListener('click', () => {
+    if (midBtn.querySelector('input')) return;
+    if (longPressFired) {
+      longPressFired = false;
+      return;
+    }
+    options.onToggle?.();
+  });
+
+  applyStaticStyle();
+
+  return {
+    el: wrap,
+    update({ enabled, bpm, locked, timeSig, sec, firstBeat = 0, playing = false } = {}) {
+      let dirty = false;
+      if (enabled !== undefined && Boolean(enabled) !== state.enabled) {
+        state.enabled = Boolean(enabled);
+        dirty = true;
+      }
+      if (bpm !== undefined && Number(bpm) !== state.bpm) {
+        state.bpm = clampBpmVal(bpm);
+        dirty = true;
+      }
+      if (locked !== undefined && Boolean(locked) !== state.locked) {
+        state.locked = Boolean(locked);
+        dirty = true;
+      }
+      if (timeSig !== undefined) {
+        state.timeSig = timeSig;
+      }
+      if (dirty) applyStaticStyle();
+
+      if (!state.enabled) {
+        pendulum.setAttribute('transform', 'rotate(0 12 26)');
+        topDot.setAttribute('r', '1.8');
+        topDot.setAttribute('fill', OFF_COLOR);
+        return;
+      }
+
+      if (playing && Number.isFinite(sec)) {
+        const angle = metronomeAngle(sec, firstBeat, state.bpm, state.timeSig);
+        const flash = isDownbeatFlash(sec, firstBeat, state.bpm, state.timeSig);
+        pendulum.setAttribute('transform', `rotate(${angle.toFixed(1)} 12 26)`);
+        topDot.setAttribute('r', flash ? '2.5' : '1.8');
+        topDot.setAttribute('fill', flash ? FLASH_COLOR : ACCENT_COLOR);
+      } else {
+        pendulum.setAttribute('transform', 'rotate(0 12 26)');
+        topDot.setAttribute('r', '1.8');
+        topDot.setAttribute('fill', ACCENT_COLOR);
+      }
+    },
+    dispose() {
+      clearTimeout(longPressTimer);
+    },
+  };
+}

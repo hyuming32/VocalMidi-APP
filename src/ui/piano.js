@@ -1,7 +1,11 @@
 /**
- * 對音鋼琴元件：移植自 _ref/lite/pianoGeometry.ts 與 PianoKeyboard.tsx。
- * 包含真實鋼琴幾何計算、88 鍵立體 SVG 繪製、定位線白邊、自動捲動與收合／高度拖曳拉桿。
+ * 對音鋼琴與伴奏琴元件：移植自 _ref/lite/pianoGeometry.ts、PianoKeyboard.tsx 與 piano.ts。
+ * 包含真實鋼琴幾何計算、korg 比例雙排／單排伴奏琴、AdditivePiano 加法合成音色、定位線白邊與比例拖曳拉桿。
  */
+import { computeAccompanimentRange } from '../range/accompanimentRange.js';
+import { noteName } from '../range/notes.js';
+import { renderAdditiveNote } from './additivePiano.js';
+import { clampPianoHeight, resolveDrawerPointerEnd } from './pianoDrawer.js';
 
 /** 白鍵間隙比例（以白鍵中心距 W = 1.0 為基準） */
 export const WHITE_GAP = 0.04;
@@ -283,11 +287,12 @@ function svgEl(tag, attrs = {}) {
   return el;
 }
 
-/** 輕量單音鋼琴觸鍵合成器（編輯頁互動試聽用） */
+/** 加法合成鋼琴觸鍵合成器（使用 AdditivePiano 預渲染音色快取，支援多指複音與自然釋音） */
 class KeySynth {
   constructor() {
     this.ctx = null;
     this.voices = new Map();
+    this.bufferCache = new Map();
   }
   _ensure() {
     if (!this.ctx) {
@@ -299,30 +304,36 @@ class KeySynth {
     }
     return this.ctx;
   }
+  _getBuffer(ctx, midi) {
+    let buf = this.bufferCache.get(midi);
+    if (!buf) {
+      const pcm = renderAdditiveNote(midi, ctx.sampleRate, 3.2);
+      buf = ctx.createBuffer(1, pcm.length, ctx.sampleRate);
+      buf.copyToChannel(pcm, 0);
+      this.bufferCache.set(midi, buf);
+    }
+    return buf;
+  }
   noteOn(midi) {
     const ctx = this._ensure();
     if (!ctx) return;
     this.noteOff(midi);
-    const freq = 440 * 2 ** ((midi - 69) / 12);
-    const osc = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
+    const src = ctx.createBufferSource();
+    src.buffer = this._getBuffer(ctx, midi);
     const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.value = freq;
-    osc2.type = 'sine';
-    osc2.frequency.value = freq * 2;
-    const g2 = ctx.createGain();
-    g2.gain.value = 0.25;
-    osc2.connect(g2).connect(gain);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
     const now = ctx.currentTime;
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.14, now + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.06, now + 0.25);
-    osc.start(now);
-    osc2.start(now);
-    this.voices.set(midi, { osc, osc2, gain });
+    gain.gain.setValueAtTime(1, now);
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    const voice = { src, gain };
+    src.onended = () => {
+      if (this.voices.get(midi) === voice) {
+        this.voices.delete(midi);
+      }
+      try { gain.disconnect(); } catch {}
+    };
+    this.voices.set(midi, voice);
   }
   noteOff(midi) {
     const v = this.voices.get(midi);
@@ -331,14 +342,14 @@ class KeySynth {
     const now = this.ctx.currentTime;
     try {
       v.gain.gain.cancelScheduledValues(now);
-      v.gain.gain.setValueAtTime(Math.max(0.001, v.gain.gain.value), now);
-      v.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
-      v.osc.stop(now + 0.09);
-      v.osc2.stop(now + 0.09);
+      v.gain.gain.setValueAtTime(Math.max(0.0001, v.gain.gain.value), now);
+      v.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+      v.src.stop(now + 0.32);
     } catch {}
   }
   dispose() {
     for (const m of [...this.voices.keys()]) this.noteOff(m);
+    this.bufferCache.clear();
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
@@ -930,6 +941,722 @@ export function createPianoPanel(mountEl, options = {}) {
       if (scrollAnimRaf) cancelAnimationFrame(scrollAnimRaf);
       if (ro) ro.disconnect();
       synth?.dispose();
+    },
+  };
+}
+
+/**
+ * 建立伴奏琴（對音鋼琴 v2）元件：
+ * - 依 korg preset 比例繪製
+ * - 直拿雙排（下排＋琴身面板＋上排）、橫拿單排（左側八度＋鋼琴聲燈號欄）
+ * - 支援 ◀ ▶ 整組 ±12 八度切換（不會隨音高自動捲動）
+ * - 支援鋼琴聲開關燈號（#5cda9a）與 AdditivePiano 觸鍵發聲
+ * - 支援上下拖曳調整比例／拖到底收合成細線（仍顯示亮鍵與定位線）
+ *
+ * @param {HTMLElement} mountEl
+ * @param {{
+ *   rangeName?: string,
+ *   myRange?: { low: number, high: number, raw?: [number, number] } | null,
+ *   octaveShift?: number,
+ *   pianoSoundEnabled?: boolean,
+ *   needleColor?: string,
+ *   litColor?: string,
+ *   showCLabels?: boolean,
+ *   collapsed?: boolean,
+ *   expandedHeight?: number,
+ *   defaultHeight?: number,
+ *   maxHeight?: number,
+ *   isLandscape?: boolean,
+ *   onOctaveChange?: (nextShift: number) => void,
+ *   onSoundToggle?: (enabled: boolean) => void,
+ *   onAudibleKeyPress?: (midi: number) => void,
+ *   onDrawerChange?: (info: { collapsed: boolean, height: number }) => void,
+ *   onDrawerDragLive?: (info: { collapsed: boolean, height: number }) => void
+ * }} [options]
+ */
+export function createAccompanimentPiano(mountEl, options = {}) {
+  let state = {
+    rangeName: options.rangeName || '完整 C2–C6',
+    myRange: options.myRange ?? null,
+    octaveShift: options.octaveShift ?? 0,
+    pianoSoundEnabled: options.pianoSoundEnabled !== undefined ? Boolean(options.pianoSoundEnabled) : true,
+    needleColor: options.needleColor || '#facc15',
+    litColor: options.litColor || '#34a853',
+    showCLabels: options.showCLabels !== undefined ? Boolean(options.showCLabels) : true,
+    collapsed: Boolean(options.collapsed),
+    isLandscape: Boolean(options.isLandscape),
+    defaultHeight: options.defaultHeight || (options.isLandscape ? 118 : 264),
+    maxHeight: options.maxHeight || (options.isLandscape ? 180 : 380),
+    savedHeight: options.expandedHeight ?? null,
+    targetMidi: null,
+    sungMidi: null,
+  };
+
+  const synth = new KeySynth();
+  const root = document.createElement('div');
+  root.className = 'piano-wrap accom-piano-wrap';
+
+  // 上方拉桿
+  const handleBtn = document.createElement('button');
+  handleBtn.type = 'button';
+  handleBtn.className = 'accom-handle';
+  const lineL = document.createElement('span');
+  lineL.className = 'accom-handle-line';
+  const pill = document.createElement('span');
+  pill.className = 'accom-handle-pill';
+  const handleHint = document.createElement('span');
+  handleHint.className = 'accom-handle-text';
+  const lineR = document.createElement('span');
+  lineR.className = 'accom-handle-line';
+  handleBtn.append(lineL, pill, handleHint, lineR);
+
+  const body = document.createElement('div');
+  body.className = 'accom-body';
+
+  root.append(handleBtn, body);
+  mountEl.innerHTML = '';
+  mountEl.appendChild(root);
+
+  let rowControllers = []; // [{ layout, keyNodes, needleGroup, needleNodes, svg }]
+  const pressedMidis = new Set();
+  const activePointers = new Map(); // pointerId -> { rowCtrl, midi }
+  let containerWidth = 350;
+
+  function getRangeSpec() {
+    return computeAccompanimentRange({
+      rangeName: state.rangeName,
+      myRange: state.myRange,
+      octaveShift: state.octaveShift,
+    });
+  }
+
+  function updateHandleText() {
+    const c = state.collapsed;
+    pill.classList.toggle('is-collapsed', c);
+    handleHint.textContent = c ? '往上拉展開鋼琴' : '拖曳調整上下比例・往下拉到底收合';
+    handleBtn.setAttribute(
+      'aria-label',
+      c ? '鋼琴拉桿：往上拉展開鋼琴' : '鋼琴拉桿：拖曳調整上下比例・往下拉到底收合',
+    );
+    handleBtn.title = handleHint.textContent;
+  }
+
+  function styleRowKey(ctrl, midi) {
+    const entry = ctrl.keyNodes.get(midi);
+    if (!entry) return;
+    const isTarget = state.targetMidi === midi;
+    const isPressed = pressedMidis.has(midi);
+    const lit = state.litColor;
+    const litShadow = shadeHex(lit, -0.32);
+    const litDark = shadeHex(lit, -0.2);
+
+    if (entry.type === 'white') {
+      const fill = isTarget && isPressed ? litDark : isTarget ? lit : isPressed ? '#d4d2ca' : '#f2f1ed';
+      const shadow = isTarget && isPressed ? shadeHex(lit, -0.42) : isTarget ? litShadow : '#d6d4cc';
+      entry.body.setAttribute('fill', fill);
+      if (entry.shadow) entry.shadow.setAttribute('fill', shadow);
+      if (entry.label) {
+        entry.label.setAttribute(
+          'fill',
+          isTarget
+            ? (isLightHex(lit) ? '#1d2433' : '#ffffff')
+            : entry.isC4
+              ? '#1d4ed8'
+              : entry.isLeftmostNonC
+                ? '#b45309'
+                : '#5f6470',
+        );
+      }
+    } else {
+      const bodyFill = isTarget && isPressed ? litDark : isTarget ? lit : isPressed ? '#2b313d' : '#1b1e25';
+      const topFill = isTarget && isPressed ? lit : isTarget ? shadeHex(lit, 0.28) : isPressed ? '#3f4654' : '#363b47';
+      const bevelFill = isTarget ? litShadow : '#0f1117';
+      entry.body.setAttribute('fill', bodyFill);
+      if (entry.top) entry.top.setAttribute('fill', topFill);
+      if (entry.bevel) entry.bevel.setAttribute('fill', bevelFill);
+    }
+  }
+
+  function updateAllNeedles() {
+    for (const ctrl of rowControllers) {
+      const x =
+        state.sungMidi !== null && state.sungMidi !== undefined && Number.isFinite(state.sungMidi)
+          ? needleXForMidi(state.sungMidi, ctrl.layout)
+          : null;
+      if (x === null) {
+        ctrl.needleGroup.style.display = 'none';
+        continue;
+      }
+      ctrl.needleGroup.style.display = '';
+      const h = ctrl.svgH;
+      ctrl.needleNodes.outerLine.setAttribute('x1', x);
+      ctrl.needleNodes.outerLine.setAttribute('x2', x);
+      ctrl.needleNodes.outerLine.setAttribute('y2', h);
+      ctrl.needleNodes.innerLine.setAttribute('x1', x);
+      ctrl.needleNodes.innerLine.setAttribute('x2', x);
+      ctrl.needleNodes.innerLine.setAttribute('y2', h);
+
+      if (state.collapsed) {
+        ctrl.needleNodes.outerPoly.style.display = 'none';
+        ctrl.needleNodes.innerPoly.style.display = 'none';
+      } else {
+        ctrl.needleNodes.outerPoly.style.display = '';
+        ctrl.needleNodes.innerPoly.style.display = '';
+        ctrl.needleNodes.outerPoly.setAttribute('points', `${x - 5},0 ${x + 5},0 ${x},7`);
+        ctrl.needleNodes.innerPoly.setAttribute('points', `${x - 5},0 ${x + 5},0 ${x},7`);
+      }
+    }
+  }
+
+  function releaseAllPressedKeys() {
+    for (const m of [...pressedMidis]) {
+      pressedMidis.delete(m);
+      synth.noteOff(m);
+    }
+    activePointers.clear();
+  }
+
+  function pressMidi(midi) {
+    if (!pressedMidis.has(midi)) {
+      pressedMidis.add(midi);
+      for (const ctrl of rowControllers) styleRowKey(ctrl, midi);
+      if (state.pianoSoundEnabled) {
+        synth.noteOn(midi);
+        options.onAudibleKeyPress?.(midi);
+      }
+    }
+  }
+
+  function releaseMidi(midi) {
+    for (const info of activePointers.values()) {
+      if (info.midi === midi) return;
+    }
+    if (pressedMidis.has(midi)) {
+      pressedMidis.delete(midi);
+      for (const ctrl of rowControllers) styleRowKey(ctrl, midi);
+      synth.noteOff(midi);
+    }
+  }
+
+  function buildRowSvg({ lowMidi, highMidi, W, height, collapsed, ariaLabel }) {
+    const layout = layoutKeyboard({
+      lowMidi,
+      highMidi,
+      W,
+      preset: 'korg',
+      height: collapsed ? 14 : height,
+      fillHeight: true,
+    });
+    const svgH = collapsed ? 18 : layout.whiteLen;
+    const svg = svgEl('svg', {
+      class: 'accom-kbd-svg',
+      width: layout.totalWidth,
+      height: svgH,
+      viewBox: `0 0 ${layout.totalWidth} ${svgH}`,
+      role: 'img',
+      'aria-label': ariaLabel,
+    });
+
+    const keyNodes = new Map();
+    const whiteRadius = collapsed ? 1.5 : 3.5;
+    const blackRadius = collapsed ? 1 : 2.5;
+    const keysGroup = collapsed ? svgEl('g', { transform: 'translate(0 2)' }) : svg;
+    if (collapsed) {
+      svg.appendChild(svgEl('rect', { x: 0, y: 0, width: layout.totalWidth, height: svgH, fill: '#141820' }));
+      svg.appendChild(keysGroup);
+    }
+
+    const showLabels = !collapsed && layout.whiteLen >= 42;
+    const whitesLen = layout.whites.length;
+
+    for (let i = 0; i < whitesLen; i++) {
+      const wk = layout.whites[i];
+      const g = svgEl('g');
+      const bodyNode = svgEl('path', {
+        d: bottomRoundedRectPath(wk.x, 0, wk.w, wk.len, whiteRadius),
+        fill: '#f2f1ed',
+      });
+      g.appendChild(bodyNode);
+
+      let shadow = null;
+      if (!collapsed) {
+        const shadowH = Math.max(1.5, wk.len * 0.042);
+        shadow = svgEl('rect', {
+          x: wk.x + 0.5,
+          y: Math.max(0, wk.len - shadowH),
+          width: Math.max(0, wk.w - 1),
+          height: shadowH,
+          rx: whiteRadius * 0.6,
+          fill: '#d6d4cc',
+        });
+        g.appendChild(shadow);
+      }
+
+      const isC = ((wk.midi % 12) + 12) % 12 === 0;
+      const isC4 = wk.midi === 60;
+      const isLeftmostNonC = i === 0 && !isC;
+      let label = null;
+      if (showLabels && ((state.showCLabels && isC) || isLeftmostNonC)) {
+        const shadowH = Math.max(1.5, wk.len * 0.042);
+        label = svgEl('text', {
+          x: wk.x + wk.w / 2,
+          y: wk.len - shadowH - 5,
+          'text-anchor': 'middle',
+          'font-size': Math.min(10, Math.max(8, W * 0.3)),
+          'font-weight': '700',
+          fill: isC4 ? '#1d4ed8' : isLeftmostNonC ? '#b45309' : '#5f6470',
+          'pointer-events': 'none',
+          'font-family': '-apple-system, "PingFang TC", "Noto Sans TC", sans-serif',
+        });
+        label.textContent = noteName(wk.midi);
+        g.appendChild(label);
+      }
+
+      keysGroup.appendChild(g);
+      keyNodes.set(wk.midi, { type: 'white', body: bodyNode, shadow, label, isC4, isLeftmostNonC });
+    }
+
+    for (const bk of layout.blacks) {
+      const g = svgEl('g');
+      const bodyNode = svgEl('path', {
+        d: bottomRoundedRectPath(bk.x, 0, bk.w, bk.len, blackRadius),
+        fill: '#1b1e25',
+      });
+      g.appendChild(bodyNode);
+
+      let top = null;
+      let bevel = null;
+      if (!collapsed) {
+        const hw = bk.topW || bk.w * 0.86;
+        const hx = bk.x + (bk.w - hw) / 2;
+        const hh = bk.len * 0.82;
+        const bh = Math.max(2, bk.len * 0.12);
+        top = svgEl('rect', {
+          x: hx,
+          y: 0,
+          width: hw,
+          height: hh,
+          rx: 1.5,
+          fill: '#363b47',
+        });
+        bevel = svgEl('path', {
+          d: bottomRoundedRectPath(bk.x + 1, Math.max(0, bk.len - bh), Math.max(0, bk.w - 2), bh, blackRadius * 0.7),
+          fill: '#0f1117',
+          opacity: 0.75,
+        });
+        g.append(top, bevel);
+      }
+      keysGroup.appendChild(g);
+      keyNodes.set(bk.midi, { type: 'black', body: bodyNode, top, bevel });
+    }
+
+    const needleGroup = svgEl('g', { 'pointer-events': 'none' });
+    const outerLine = svgEl('line', {
+      x1: 0, y1: 0, x2: 0, y2: svgH,
+      stroke: '#ffffff', 'stroke-width': 5,
+    });
+    const outerPoly = svgEl('polygon', {
+      points: '0,0 0,0 0,0',
+      fill: '#ffffff', stroke: '#ffffff', 'stroke-width': 2, 'stroke-linejoin': 'round',
+    });
+    const innerLine = svgEl('line', {
+      x1: 0, y1: 0, x2: 0, y2: svgH,
+      stroke: state.needleColor, 'stroke-width': 3,
+    });
+    const innerPoly = svgEl('polygon', {
+      points: '0,0 0,0 0,0',
+      fill: state.needleColor,
+    });
+    needleGroup.append(outerLine, outerPoly, innerLine, innerPoly);
+    svg.appendChild(needleGroup);
+
+    const ctrl = {
+      layout,
+      keyNodes,
+      needleGroup,
+      needleNodes: { outerLine, outerPoly, innerLine, innerPoly },
+      svg,
+      svgH,
+    };
+    for (const m of keyNodes.keys()) styleRowKey(ctrl, m);
+
+    if (!collapsed) {
+      const midiFromPointer = (e) => {
+        const rect = svg.getBoundingClientRect();
+        const scaleX = rect.width > 0 ? layout.totalWidth / rect.width : 1;
+        const scaleY = rect.height > 0 ? svgH / rect.height : 1;
+        const x = (e.clientX - rect.left) * scaleX;
+        const y = (e.clientY - rect.top) * scaleY;
+        return keyAt(x, y, layout);
+      };
+      svg.style.touchAction = 'none';
+      svg.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        svg.setPointerCapture?.(e.pointerId);
+        const midi = midiFromPointer(e);
+        if (midi !== null) {
+          activePointers.set(e.pointerId, { ctrl, midi });
+          pressMidi(midi);
+        }
+      });
+      svg.addEventListener('pointermove', (e) => {
+        const cur = activePointers.get(e.pointerId);
+        if (!cur || cur.ctrl !== ctrl) return;
+        const nextMidi = midiFromPointer(e);
+        if (nextMidi === cur.midi) return;
+        const prevMidi = cur.midi;
+        if (nextMidi !== null) {
+          cur.midi = nextMidi;
+          pressMidi(nextMidi);
+        } else {
+          activePointers.delete(e.pointerId);
+        }
+        releaseMidi(prevMidi);
+      });
+      const endPtr = (e) => {
+        const cur = activePointers.get(e.pointerId);
+        if (!cur || cur.ctrl !== ctrl) return;
+        activePointers.delete(e.pointerId);
+        releaseMidi(cur.midi);
+      };
+      svg.addEventListener('pointerup', endPtr);
+      svg.addEventListener('pointercancel', endPtr);
+    }
+
+    return ctrl;
+  }
+
+  function makeOctaveButtons(spec) {
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'accom-oct-btn';
+    downBtn.setAttribute('aria-label', '鍵盤往低移一個八度');
+    downBtn.textContent = '◀';
+    downBtn.disabled = !spec.canShiftDown;
+    downBtn.addEventListener('click', () => {
+      if (!spec.canShiftDown) return;
+      state.octaveShift -= 1;
+      options.onOctaveChange?.(state.octaveShift);
+      rebuild();
+    });
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'accom-oct-btn';
+    upBtn.setAttribute('aria-label', '鍵盤往高移一個八度');
+    upBtn.textContent = '▶';
+    upBtn.disabled = !spec.canShiftUp;
+    upBtn.addEventListener('click', () => {
+      if (!spec.canShiftUp) return;
+      state.octaveShift += 1;
+      options.onOctaveChange?.(state.octaveShift);
+      rebuild();
+    });
+
+    return { downBtn, upBtn };
+  }
+
+  function makeSoundBtn() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `accom-sound-btn ${state.pianoSoundEnabled ? 'is-on' : ''}`;
+    btn.setAttribute('aria-pressed', String(state.pianoSoundEnabled));
+    btn.setAttribute('aria-label', `鋼琴聲（${state.pianoSoundEnabled ? '開' : '關'}）`);
+    btn.title = '鋼琴聲';
+    btn.innerHTML = '<span class="accom-sound-led"></span>';
+    btn.addEventListener('click', () => {
+      state.pianoSoundEnabled = !state.pianoSoundEnabled;
+      btn.classList.toggle('is-on', state.pianoSoundEnabled);
+      btn.setAttribute('aria-pressed', String(state.pianoSoundEnabled));
+      btn.setAttribute('aria-label', `鋼琴聲（${state.pianoSoundEnabled ? '開' : '關'}）`);
+      options.onSoundToggle?.(state.pianoSoundEnabled);
+    });
+    return btn;
+  }
+
+  function rebuild() {
+    containerWidth = root.clientWidth || mountEl.clientWidth || (state.isLandscape ? 804 : 350);
+    updateHandleText();
+    rowControllers = [];
+    body.innerHTML = '';
+
+    const spec = getRangeSpec();
+
+    if (state.collapsed) {
+      body.className = 'accom-body is-collapsed';
+      const range = state.isLandscape ? spec.landscape : spec.portrait;
+      const whiteCount = state.isLandscape ? spec.landscapeWhites : spec.perRowWhites * 2;
+      const W = Math.max(8, containerWidth / Math.max(1, whiteCount));
+      const ctrl = buildRowSvg({
+        lowMidi: range.lowMidi,
+        highMidi: range.highMidi,
+        W,
+        height: 14,
+        collapsed: true,
+        ariaLabel: '對音鋼琴（已收合），往上拉可展開',
+      });
+      rowControllers.push(ctrl);
+      const miniWrap = document.createElement('div');
+      miniWrap.className = 'accom-mini-strip';
+      miniWrap.appendChild(ctrl.svg);
+      body.appendChild(miniWrap);
+      updateAllNeedles();
+      return;
+    }
+
+    const totalH = clampPianoHeight(state.savedHeight ?? state.defaultHeight, state.maxHeight);
+
+    if (state.isLandscape) {
+      body.className = 'accom-body is-landscape';
+      const sideCol = document.createElement('div');
+      sideCol.className = 'accom-land-side';
+
+      const octRow = document.createElement('div');
+      octRow.className = 'accom-oct-row';
+      const { downBtn, upBtn } = makeOctaveButtons(spec);
+      octRow.append(downBtn, upBtn);
+
+      const rangeSpan = document.createElement('span');
+      rangeSpan.className = 'accom-range-text';
+      rangeSpan.textContent = spec.landscape.label;
+
+      const subSpan = document.createElement('span');
+      subSpan.className = 'accom-land-sub';
+      subSpan.textContent =
+        state.octaveShift === 0
+          ? '從最低音開始'
+          : `移 ${state.octaveShift > 0 ? '+' : ''}${state.octaveShift} 八度`;
+
+      const soundBtn = makeSoundBtn();
+      sideCol.append(octRow, rangeSpan, subSpan, soundBtn);
+
+      const keysAvailW = Math.max(200, containerWidth - 92 - 18);
+      const W = keysAvailW / spec.landscapeWhites;
+      const keyH = Math.max(44, Math.min(totalH - 12, 3.1 * W));
+      const ctrl = buildRowSvg({
+        lowMidi: spec.landscape.lowMidi,
+        highMidi: spec.landscape.highMidi,
+        W,
+        height: keyH,
+        collapsed: false,
+        ariaLabel: `鋼琴 ${spec.landscape.label}`,
+      });
+      rowControllers.push(ctrl);
+
+      const frame = document.createElement('div');
+      frame.className = 'accom-kbd-bevel';
+      frame.appendChild(ctrl.svg);
+
+      body.append(sideCol, frame);
+      updateAllNeedles();
+      return;
+    }
+
+    // 直拿雙排
+    body.className = 'accom-body is-portrait';
+
+    const header = document.createElement('div');
+    header.className = 'accom-port-header';
+    const octWrap = document.createElement('div');
+    octWrap.className = 'accom-oct-row';
+    const { downBtn, upBtn } = makeOctaveButtons(spec);
+    const rangeText = document.createElement('span');
+    rangeText.className = 'accom-range-text';
+    rangeText.style.minWidth = '64px';
+    rangeText.textContent = spec.portrait.label;
+    octWrap.append(downBtn, rangeText, upBtn);
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'accom-port-title';
+    titleSpan.textContent = '伴奏琴';
+
+    const soundBtn = makeSoundBtn();
+    header.append(octWrap, titleSpan, soundBtn);
+
+    const rowsStage = document.createElement('div');
+    rowsStage.className = 'accom-port-stage';
+
+    const availW = Math.max(220, containerWidth - 20);
+    const W = Math.min(34, availW / spec.perRowWhites);
+    const naturalRowH = 3.1 * W;
+    const availRowsH = Math.max(96, totalH - 42 - 30 - 16);
+    const rowH = Math.max(46, Math.min(naturalRowH, Math.floor(availRowsH / 2)));
+
+    const upperCtrl = buildRowSvg({
+      lowMidi: spec.portrait.upper.lowMidi,
+      highMidi: spec.portrait.upper.highMidi,
+      W,
+      height: rowH,
+      collapsed: false,
+      ariaLabel: `鋼琴 ${spec.portrait.upper.label}`,
+    });
+    const lowerCtrl = buildRowSvg({
+      lowMidi: spec.portrait.lower.lowMidi,
+      highMidi: spec.portrait.lower.highMidi,
+      W,
+      height: rowH,
+      collapsed: false,
+      ariaLabel: `鋼琴 ${spec.portrait.lower.label}`,
+    });
+    rowControllers.push(upperCtrl, lowerCtrl);
+
+    const upperFrame = document.createElement('div');
+    upperFrame.className = 'accom-kbd-bevel';
+    upperFrame.appendChild(upperCtrl.svg);
+
+    const chassis = document.createElement('div');
+    chassis.className = 'accom-chassis-bar';
+    const upperTag = document.createElement('span');
+    upperTag.textContent = `▲ 上排 ${spec.portrait.upper.label}`;
+    const lowerTag = document.createElement('span');
+    lowerTag.textContent =
+      state.octaveShift === 0
+        ? `▼ 下排 ${spec.portrait.lower.label}（從最低音 ${spec.baseStartLabel} 開始）`
+        : `▼ 下排 ${spec.portrait.lower.label}（移 ${state.octaveShift > 0 ? '+' : ''}${state.octaveShift} 八度）`;
+    chassis.append(upperTag, lowerTag);
+
+    const lowerFrame = document.createElement('div');
+    lowerFrame.className = 'accom-kbd-bevel';
+    lowerFrame.appendChild(lowerCtrl.svg);
+
+    const innerStack = document.createElement('div');
+    innerStack.className = 'accom-port-stack';
+    innerStack.style.width = `${upperCtrl.layout.totalWidth}px`;
+    innerStack.append(upperFrame, chassis, lowerFrame);
+
+    rowsStage.appendChild(innerStack);
+    body.append(header, rowsStage);
+    updateAllNeedles();
+  }
+
+  // 拉桿點擊收合／展開與拖曳調整比例
+  let drag = null;
+  handleBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    handleBtn.setPointerCapture?.(e.pointerId);
+    drag = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      moved: false,
+      lastCollapsed: state.collapsed,
+      lastHeight: clampPianoHeight(state.savedHeight ?? state.defaultHeight, state.maxHeight),
+    };
+  });
+  handleBtn.addEventListener('pointermove', (e) => {
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const deltaY = e.clientY - drag.startY;
+    const dist = Math.abs(deltaY);
+    if (!drag.moved && dist >= 6) drag.moved = true;
+    if (!drag.moved) return;
+
+    const baseH = state.collapsed ? 18 : drag.lastHeight;
+    const rawH = baseH - deltaY;
+    if (rawH < 48) {
+      if (!state.collapsed) {
+        state.collapsed = true;
+        rebuild();
+        options.onDrawerDragLive?.({ collapsed: true, height: 18 });
+      }
+    } else {
+      const nextH = clampPianoHeight(rawH, state.maxHeight);
+      state.collapsed = false;
+      state.savedHeight = nextH;
+      rebuild();
+      options.onDrawerDragLive?.({ collapsed: false, height: nextH });
+    }
+  });
+  const endHandleDrag = (e) => {
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const deltaY = e.clientY - drag.startY;
+    const dist = Math.abs(deltaY);
+    const res = resolveDrawerPointerEnd({
+      savedHeight: drag.lastHeight,
+      collapsed: drag.lastCollapsed,
+      deltaY,
+      distance: dist,
+      miniHeight: 18,
+      defaultHeight: state.defaultHeight,
+      maxHeight: state.maxHeight,
+    });
+    drag = null;
+    if (res.collapsed) releaseAllPressedKeys();
+    state.collapsed = res.collapsed;
+    state.savedHeight = res.height;
+    rebuild();
+    options.onDrawerDragLive?.({ collapsed: res.collapsed, height: res.collapsed ? 18 : res.height });
+    options.onDrawerChange?.({ collapsed: res.collapsed, height: res.height });
+  };
+  handleBtn.addEventListener('pointerup', endHandleDrag);
+  handleBtn.addEventListener('pointercancel', endHandleDrag);
+
+  let ro = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => {
+      const w = root.clientWidth || mountEl.clientWidth;
+      if (w > 0 && Math.abs(w - containerWidth) > 2) {
+        rebuild();
+      }
+    });
+    ro.observe(root);
+  }
+
+  requestAnimationFrame(() => rebuild());
+  rebuild();
+
+  return {
+    setValues({ targetMidi, sungMidi }) {
+      if (targetMidi !== undefined && targetMidi !== state.targetMidi) {
+        const prev = state.targetMidi;
+        state.targetMidi = targetMidi;
+        for (const ctrl of rowControllers) {
+          if (prev !== null) styleRowKey(ctrl, prev);
+          if (targetMidi !== null) styleRowKey(ctrl, targetMidi);
+        }
+      }
+      if (sungMidi !== undefined) {
+        state.sungMidi = sungMidi;
+        updateAllNeedles();
+      }
+    },
+
+    setOptions(patch) {
+      let dirty = false;
+      for (const k of [
+        'rangeName',
+        'myRange',
+        'octaveShift',
+        'pianoSoundEnabled',
+        'needleColor',
+        'litColor',
+        'showCLabels',
+        'collapsed',
+        'isLandscape',
+        'defaultHeight',
+        'maxHeight',
+      ]) {
+        if (patch[k] !== undefined && patch[k] !== state[k]) {
+          state[k] = patch[k];
+          dirty = true;
+        }
+      }
+      if (patch.expandedHeight !== undefined && patch.expandedHeight !== state.savedHeight) {
+        state.savedHeight = patch.expandedHeight;
+        dirty = true;
+      }
+      if (dirty) {
+        if (state.collapsed) releaseAllPressedKeys();
+        rebuild();
+      }
+    },
+
+    resize() {
+      rebuild();
+    },
+
+    dispose() {
+      releaseAllPressedKeys();
+      if (ro) ro.disconnect();
+      synth.dispose();
     },
   };
 }
