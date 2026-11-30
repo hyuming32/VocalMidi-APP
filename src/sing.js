@@ -358,16 +358,7 @@ export function mergeSlides(notes, curve = null, { maxSec = 0.2, maxRatio = 0.5,
   return out;
 }
 
-export function processTake(samples, rate, {
-  bpm = 120,
-  timeSig = { num: 4, den: 4 },
-  countInBars = 1,
-  latencySec = 0,
-  quantize: quantizeOpts = { division: 16, triplet: false, strength: 1 },
-  velocity = 'level',
-  legato = false,
-  title = 'Vocal',
-} = {}) {
+function measureCountInNoiseFloor(samples, rate, { bpm, timeSig, countInBars, latencySec }) {
   const num = timeSig?.num ?? 4;
   const den = timeSig?.den ?? 4;
   const startSec = songStartSec({ bpm, timeSig: { num, den }, countInBars, latencySec });
@@ -381,9 +372,20 @@ export function processTake(samples, rate, {
     excludeRangesSec.push([tClick, tClick + 0.08]);
   }
   const measureSec = countInBars > 0 ? Math.min(startSec, 2.0) : 0.8;
-  const noiseDb = noiseFloorDb(samples, rate, { seconds: measureSec, excludeRangesSec });
+  return noiseFloorDb(samples, rate, { seconds: measureSec, excludeRangesSec });
+}
 
-  const trimmed = trimTake(samples, rate, startSec);
+function runTakeAnalysisPipeline(trimmed, rate, {
+  noiseDb = -60,
+  bpm = 120,
+  timeSig = { num: 4, den: 4 },
+  quantize: quantizeOpts = { division: 16, triplet: false, strength: 1 },
+  velocity = 'level',
+  legato = false,
+  title = 'Vocal',
+} = {}) {
+  const num = timeSig?.num ?? 4;
+  const den = timeSig?.den ?? 4;
   const curve = analyzeTake(trimmed, rate, { noiseDb });
   const transcribed = transcribe(curve);
   let notes = refineOnsets(transcribed.notes, curve, { noiseDb });
@@ -412,4 +414,152 @@ export function processTake(samples, rate, {
     wavBytes,
     fileBase,
   };
+}
+
+export function processTake(samples, rate, {
+  bpm = 120,
+  timeSig = { num: 4, den: 4 },
+  countInBars = 1,
+  latencySec = 0,
+  quantize: quantizeOpts = { division: 16, triplet: false, strength: 1 },
+  velocity = 'level',
+  legato = false,
+  title = 'Vocal',
+} = {}) {
+  const num = timeSig?.num ?? 4;
+  const den = timeSig?.den ?? 4;
+  const startSec = songStartSec({ bpm, timeSig: { num, den }, countInBars, latencySec });
+  const noiseDb = measureCountInNoiseFloor(samples, rate, { bpm, timeSig: { num, den }, countInBars, latencySec });
+  const trimmed = trimTake(samples, rate, startSec);
+  return runTakeAnalysisPipeline(trimmed, rate, {
+    noiseDb,
+    bpm,
+    timeSig: { num, den },
+    quantize: quantizeOpts,
+    velocity,
+    legato,
+    title,
+  });
+}
+
+/**
+ * 將多段暫停／續錄的錄音片段依「段內樣本 → 歌曲時間」組裝成以第 1 小節為 0 的連續 PCM（空白補 0）。
+ * @param {Array<{
+ *   samples: Float32Array,
+ *   countInBars?: number,
+ *   startSongSec?: number,
+ *   startBar?: number
+ * }>} segments 各段錄音資料（第 1 段含預備拍，續錄段含 1 小節預備拍）
+ * @param {{
+ *   bpm?: number,
+ *   timeSig?: { num: number, den: number },
+ *   latencySec?: number,
+ *   rate: number
+ * }} options 時間軸參數
+ * @returns {Float32Array} 裁切並對齊第 1 小節為 0 的連續單聲道 PCM
+ */
+export function assembleSegments(segments, {
+  bpm = 120,
+  timeSig = { num: 4, den: 4 },
+  latencySec = 0,
+  rate = 48000,
+} = {}) {
+  if (!Array.isArray(segments) || segments.length === 0) {
+    return new Float32Array(0);
+  }
+  const num = timeSig?.num ?? 4;
+  const den = timeSig?.den ?? 4;
+  const barSec = (60 / bpm) * num * (4 / den);
+
+  const prepared = segments.map((seg, idx) => {
+    const cBars = seg.countInBars !== undefined ? seg.countInBars : 1;
+    const startSec = Number.isFinite(seg.startSongSec)
+      ? seg.startSongSec
+      : Number.isFinite(seg.startBar)
+        ? Math.max(0, (seg.startBar - 1) * barSec)
+        : 0;
+    const inSegStartSec = songStartSec({
+      bpm,
+      timeSig: { num, den },
+      countInBars: cBars,
+      latencySec,
+    });
+    const samples = seg.samples instanceof Float32Array ? seg.samples : Float32Array.from(seg.samples || []);
+    const trimmed = trimTake(samples, rate, inSegStartSec);
+    const dstOffset = Math.max(0, Math.round(startSec * rate));
+    return { idx, trimmed, dstOffset };
+  });
+
+  prepared.sort((a, b) => a.dstOffset - b.dstOffset || a.idx - b.idx);
+
+  let totalLen = 0;
+  for (const item of prepared) {
+    const end = item.dstOffset + item.trimmed.length;
+    if (end > totalLen) totalLen = end;
+  }
+
+  const out = new Float32Array(totalLen);
+  for (let i = 0; i < prepared.length; i++) {
+    const cur = prepared[i];
+    if (cur.trimmed.length === 0) continue;
+    const next = i + 1 < prepared.length ? prepared[i + 1] : null;
+    const maxCopy = next && next.dstOffset > cur.dstOffset
+      ? Math.min(cur.trimmed.length, next.dstOffset - cur.dstOffset)
+      : cur.trimmed.length;
+    if (maxCopy > 0) {
+      out.set(cur.trimmed.subarray(0, maxCopy), cur.dstOffset);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * 一鍵處理多段暫停／續錄清唱錄音：從第一段量噪音門檻、組裝完整時間軸，再共用音高分析與轉 MIDI 流程。
+ * @param {Array<{ samples: Float32Array, countInBars?: number, startSongSec?: number, startBar?: number }>} segments
+ * @param {number} rate
+ * @param {object} [options]
+ */
+export function processSegments(segments, rate, {
+  bpm = 120,
+  timeSig = { num: 4, den: 4 },
+  countInBars = 1,
+  latencySec = 0,
+  quantize: quantizeOpts = { division: 16, triplet: false, strength: 1 },
+  velocity = 'level',
+  legato = false,
+  title = 'Vocal',
+} = {}) {
+  const num = timeSig?.num ?? 4;
+  const den = timeSig?.den ?? 4;
+  const seg0 = segments?.[0];
+  const seg0Samples = seg0?.samples instanceof Float32Array
+    ? seg0.samples
+    : Float32Array.from(seg0?.samples || []);
+  const seg0CountIn = seg0?.countInBars ?? countInBars;
+  const noiseDb = seg0Samples.length > 0
+    ? measureCountInNoiseFloor(seg0Samples, rate, {
+        bpm,
+        timeSig: { num, den },
+        countInBars: seg0CountIn,
+        latencySec,
+      })
+    : -60;
+
+  const trimmed = assembleSegments(segments, {
+    bpm,
+    timeSig: { num, den },
+    latencySec,
+    rate,
+  });
+
+  return runTakeAnalysisPipeline(trimmed, rate, {
+    noiseDb,
+    bpm,
+    timeSig: { num, den },
+    quantize: quantizeOpts,
+    velocity,
+    legato,
+    title,
+  });
 }

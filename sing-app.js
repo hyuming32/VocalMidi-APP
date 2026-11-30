@@ -1,6 +1,6 @@
 /**
  * 「唱歌轉 MIDI」單頁應用程式（sing.html）：
- * Hash 路由：#home、#setup、#settings、#calibrate、#record、#edit/<id>、#export/<id>。
+ * Hash 路由：#home、#setup、#settings、#range、#range-test、#calibrate、#record、#edit/<id>、#export/<id>。
  */
 import {
   DEFAULT_SETTINGS,
@@ -8,24 +8,45 @@ import {
   NEEDLE_SWATCHES,
   isColorTooClose,
   loadSettings,
-  saveSettings,
   updateSettings,
 } from './src/singSettings.js';
 import * as singLibrary from './src/singLibrary.js';
 import { buildExport, buildExportFileBase } from './src/singExport.js';
 import { parseHash, formatHash } from './src/ui/router.js';
 import { createTapTempo } from './src/ui/tapTempo.js';
-import { createPianoPanel, renderPianoPreviewSvg } from './src/ui/piano.js';
-import { createMetronomeButton } from './src/ui/metronomeIcon.js';
+import { createAccompanimentPiano, renderPianoPreviewSvg } from './src/ui/piano.js';
+import { createMetronomeButton, createTransportMetronome } from './src/ui/metronomeIcon.js';
 import { createPitchCanvas } from './src/ui/pitchCanvas.js';
+import { createRangeTestKeyboard, renderVocalRangeSelector } from './src/ui/rangeChart.js';
 import { SingPianoRoll } from './src/ui/singPianoRoll.js';
-import { MicPermissionError, SingRecorder, calibrate, startMicPreview } from './src/recorder.js';
+import {
+  MicPermissionError,
+  SingRecorder,
+  calibrate,
+  startRangePitchCapture,
+} from './src/recorder.js';
 import { Metronome } from './src/metronome.js';
 import * as takeStore from './src/takeStore.js';
 import { NoteEditor, MIN_LENGTH } from './src/editing.js';
 import { Player } from './src/player.js';
 import { encodeWav } from './src/wav.js';
 import { detectKey } from './src/key.js';
+import { RANGES, centsBetween, hzToMidi, noteName } from './src/range/notes.js';
+import {
+  MIN_MY_RANGE_SEMITONES,
+  MY_RANGE_NAME,
+  VOCAL_RANGE_PARTS,
+  buildMeasuredRangeResult,
+  highNoteGap,
+  mergeMeasuredRange,
+  recommendVoiceRange,
+} from './src/range/vocalRange.js';
+import {
+  GLIDE_MAX_DURATION_SEC,
+  SteadyNoteDetector,
+  analyzeGlideFrames,
+} from './src/range/rangeMeasure.js';
+import { computeAccompanimentRange } from './src/range/accompanimentRange.js';
 
 const appEl = document.getElementById('app');
 
@@ -68,6 +89,10 @@ const SVG_ICONS = {
   download: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"></path><polyline points="7 10 12 15 17 10"></polyline><path d="M5 20h14"></path></svg>`,
   share: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"></path><polyline points="7 9 12 4 17 9"></polyline><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"></path></svg>`,
   pencil: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5b6476" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`,
+  close: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#3b4456" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"></line><line x1="18" y1="6" x2="6" y2="18"></line></svg>`,
+  retryArrow: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1d2433" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.5-5.8"></path><polyline points="4 4 4 9 9 9"></polyline></svg>`,
+  pauseBars: `<svg width="32" height="32" viewBox="0 0 24 24" fill="#d93838" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1.2"></rect><rect x="14" y="4" width="5" height="16" rx="1.2"></rect></svg>`,
+  micWhite: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line></svg>`,
 };
 
 function esc(str) {
@@ -112,7 +137,7 @@ function navigate(view, id) {
   }
 }
 
-function runWorkerAnalysis(samples, rate, options) {
+function runWorkerAnalysis(payloadOrSamples, rate, options) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./src/sing.worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = (ev) => {
@@ -125,8 +150,17 @@ function runWorkerAnalysis(samples, rate, options) {
       worker.terminate();
       reject(new Error(err.message || 'Worker 發生未預期錯誤'));
     };
-    const copy = new Float32Array(samples);
-    worker.postMessage({ samples: copy, rate, options }, [copy.buffer]);
+    if (Array.isArray(payloadOrSamples)) {
+      const segs = payloadOrSamples.map((seg) => ({
+        ...seg,
+        samples: new Float32Array(seg.samples),
+      }));
+      const transfer = segs.map((s) => s.samples.buffer);
+      worker.postMessage({ segments: segs, rate, options }, transfer);
+    } else {
+      const copy = new Float32Array(payloadOrSamples);
+      worker.postMessage({ samples: copy, rate, options }, [copy.buffer]);
+    }
   });
 }
 
@@ -253,7 +287,11 @@ async function renderHome(seq) {
             const settings = loadSettings();
             const s = loaded.settings || {};
             const latencyMs = settings.calibration.speaker?.latencyMs ?? 0;
-            const res = await runWorkerAnalysis(loaded.samples, s.rate || 48000, {
+            const inputPayload =
+              Array.isArray(loaded.segments) && loaded.segments.length > 0
+                ? loaded.segments
+                : loaded.samples;
+            const res = await runWorkerAnalysis(inputPayload, s.rate || 48000, {
               bpm: s.bpm || settings.bpm,
               timeSig: s.timeSig || settings.timeSig,
               countInBars: s.countInBars ?? settings.countInBars,
@@ -274,6 +312,7 @@ async function renderHome(seq) {
               curve: res.curve,
               key: res.key,
               tuning: res.tuning,
+              clipCount: loaded.clipCount || 0,
             });
             await takeStore.remove(item.id);
             navigate('edit', id);
@@ -314,12 +353,10 @@ async function renderHome(seq) {
 
 // ---------- 2. 錄音設定 (#setup) ----------
 
-async function renderSetup(seq) {
+async function renderSetup() {
   let settings = loadSettings();
   const cal = settings.calibration.speaker;
   const tapTempo = createTapTempo();
-  let micPreview = null;
-  let disposed = false;
 
   const calHtml = cal
     ? `<a href="#calibrate" id="setup-cal-card" class="card" style="flex-direction:row;align-items:center;gap:12px;padding:12px 16px;color:var(--ink)">
@@ -343,6 +380,9 @@ async function renderSetup(seq) {
     ? `<div id="setup-notice" class="notice-banner notice-warn">${SVG_ICONS.warnTri}<span>${esc(sessionNotice)}</span></div>`
     : '';
   sessionNotice = '';
+
+  const metVolPct = Math.round((settings.metronome?.volume ?? 0.8) * 100);
+  const onlyCountIn = Boolean(settings.metronome?.onlyCountIn);
 
   appEl.innerHTML = `<div class="page" id="view-setup" data-view="setup">
     <div class="topbar">
@@ -394,18 +434,21 @@ async function renderSetup(seq) {
 
     ${calHtml}
 
-    <div class="card" style="gap:8px;padding:12px 16px">
-      <div style="display:flex;justify-content:space-between;font-size:14px">
-        <span style="color:var(--muted)">麥克風音量</span>
-        <span id="setup-mic-state" style="color:var(--muted);font-weight:500">偵測中…</span>
-      </div>
-      <div class="meter-track"><div id="setup-mic-bar" class="meter-fill"></div></div>
-      <span id="setup-mic-hint" style="font-size:12px;color:var(--muted);line-height:1.5">用 la、da 唱最準；開始後先安靜 1 秒。</span>
+    <div class="card" style="gap:6px;padding:12px 16px">
+      <span style="font-size:14px;color:var(--muted)">節拍器</span>
+      <label style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)">
+        音量
+        <input type="range" id="setup-met-vol" min="0" max="100" value="${metVolPct}" style="flex:1;accent-color:var(--accent)">
+        <span id="setup-met-vol-val" style="width:36px;text-align:right;font-variant-numeric:tabular-nums">${metVolPct}%</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-sub);min-height:36px;cursor:pointer">
+        <input type="checkbox" id="setup-only-countin" ${onlyCountIn ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--accent)">
+        <span>只響預備拍<span style="color:var(--muted)">（錄音不會有滴答聲）</span></span>
+      </label>
     </div>
 
-    <button type="button" id="setup-record-btn" class="btn-danger-solid" style="margin-top:auto">
-      <span style="width:14px;height:14px;border-radius:7px;background:#ffffff"></span>
-      開始錄音
+    <button type="button" id="setup-record-btn" class="btn-primary" style="margin-top:auto;min-height:54px;border-radius:14px;font-size:18px">
+      下一步：準備錄音
     </button>
   </div>`;
 
@@ -492,6 +535,18 @@ async function renderSetup(seq) {
     });
   });
 
+  const metVolInput = document.getElementById('setup-met-vol');
+  const metVolVal = document.getElementById('setup-met-vol-val');
+  metVolInput.addEventListener('input', () => {
+    const pct = Number(metVolInput.value);
+    metVolVal.textContent = `${pct}%`;
+    settings = updateSettings({ metronome: { volume: pct / 100 } });
+  });
+
+  document.getElementById('setup-only-countin').addEventListener('change', (e) => {
+    settings = updateSettings({ metronome: { onlyCountIn: e.target.checked } });
+  });
+
   document.getElementById('setup-record-btn').addEventListener('click', () => {
     const latest = loadSettings();
     if (!latest.calibration.speaker && !calibrationAttemptedInSession) {
@@ -502,47 +557,8 @@ async function renderSetup(seq) {
     navigate('record');
   });
 
-  // 啟動麥克風音量預覽
-  const micBar = document.getElementById('setup-mic-bar');
-  const micState = document.getElementById('setup-mic-state');
-  const micHint = document.getElementById('setup-mic-hint');
-  startMicPreview({
-    onLevel(db) {
-      if (disposed || seq !== renderSeq) return;
-      const pct = Math.max(0, Math.min(100, ((db + 60) / 55) * 100));
-      micBar.style.width = `${pct.toFixed(0)}%`;
-      if (db < -42) {
-        micState.textContent = '安靜';
-        micState.style.color = 'var(--muted)';
-        micBar.style.background = '#94a3b8';
-      } else if (db > -6) {
-        micState.textContent = '太大聲';
-        micState.style.color = 'var(--danger-ink)';
-        micBar.style.background = 'var(--danger)';
-      } else {
-        micState.textContent = '適中';
-        micState.style.color = 'var(--ok)';
-        micBar.style.background = 'var(--ok-bar)';
-      }
-    },
-    onError(err) {
-      if (disposed || seq !== renderSeq) return;
-      micState.textContent = '無法存取';
-      micState.style.color = 'var(--danger-ink)';
-      micHint.textContent = err.message;
-    },
-  }).then((handle) => {
-    if (disposed || seq !== renderSeq) {
-      void handle.stop();
-    } else {
-      micPreview = handle;
-    }
-  });
-
   return () => {
-    disposed = true;
     clearTimeout(tapResetTimer);
-    if (micPreview) void micPreview.stop();
   };
 }
 
@@ -629,12 +645,35 @@ function renderSettings() {
 
   const cal = settings.calibration.speaker;
   const calSub = cal ? `手機喇叭 · ${Math.round(cal.latencyMs)} ms` : '尚未校正';
+  const accomPreview = computeAccompanimentRange({
+    rangeName: settings.rangeName,
+    myRange: settings.myRange,
+    octaveShift: 0,
+  });
+  let rangeSummaryText = settings.rangeName;
+  if (settings.rangeName === MY_RANGE_NAME && settings.myRange) {
+    const rLo = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[0] : settings.myRange.low;
+    const rHi = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[1] : settings.myRange.high;
+    rangeSummaryText = `我的音域 ${noteName(rLo)}–${noteName(rHi)}`;
+  } else if (settings.rangeName in RANGES && settings.rangeName !== '完整 C2–C6') {
+    const [rLo, rHi] = RANGES[settings.rangeName];
+    rangeSummaryText = `${settings.rangeName} ${noteName(rLo)}–${noteName(rHi)}`;
+  }
 
   appEl.innerHTML = `<div class="page" id="view-settings" data-view="settings">
     <div class="topbar">
       <a href="#setup" id="settings-back-btn" class="icon-btn back-btn" aria-label="返回">${SVG_ICONS.back}</a>
       <h1>設定</h1>
     </div>
+
+    <a href="#range" id="settings-range-link" class="card" style="flex-direction:row;align-items:center;gap:12px;padding:4px 16px;min-height:60px;color:var(--ink)">
+      <span class="list-row-main">
+        <span style="font-size:15px">音域</span>
+        <span class="list-sub">${esc(rangeSummaryText)}・伴奏琴從 ${esc(accomPreview.baseStartLabel)} 開始</span>
+      </span>
+      <span style="font-size:13px;color:var(--accent);font-weight:500;flex-shrink:0">試唱測音域</span>
+      ${SVG_ICONS.chevronRight}
+    </a>
 
     <div class="card" style="padding:14px 12px;gap:14px">
       <div style="display:flex;align-items:center;justify-content:space-between">
@@ -741,6 +780,699 @@ function renderSettings() {
   });
 
   return null;
+}
+
+// ---------- 3a. 音域 (#range) ----------
+
+function renderRange() {
+  let settings = loadSettings();
+
+  function getSelectedLabelAndSpan() {
+    if (settings.rangeName === MY_RANGE_NAME && settings.myRange) {
+      const rLo = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[0] : settings.myRange.low;
+      const rHi = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[1] : settings.myRange.high;
+      return { title: MY_RANGE_NAME, span: `${noteName(rLo)}–${noteName(rHi)}` };
+    }
+    const [lo, hi] = RANGES[settings.rangeName] ?? RANGES['完整 C2–C6'];
+    const title = settings.rangeName === '完整 C2–C6' ? '完整' : settings.rangeName;
+    return { title, span: `${noteName(lo)}–${noteName(hi)}` };
+  }
+
+  function renderContent() {
+    const { title, span } = getSelectedLabelAndSpan();
+    const accom = computeAccompanimentRange({
+      rangeName: settings.rangeName,
+      myRange: settings.myRange,
+      octaveShift: 0,
+    });
+
+    let myRangeSub = '我的音域：尚未測量（點下方按鈕直接清唱測試）';
+    if (settings.myRange) {
+      const rLo = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[0] : settings.myRange.low;
+      const rHi = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[1] : settings.myRange.high;
+      const rec = recommendVoiceRange(rLo, rHi);
+      myRangeSub = `我的音域：${noteName(rLo)}–${noteName(rHi)}（試唱測得，最接近 ${rec.rangeName}）`;
+    }
+
+    appEl.innerHTML = `<div class="page" id="view-range" data-view="range">
+      <div class="topbar">
+        <a href="#settings" id="range-back-btn" class="icon-btn back-btn" aria-label="返回">${SVG_ICONS.back}</a>
+        <h1>音域</h1>
+      </div>
+
+      <div class="card" style="gap:10px">
+        <div style="display:flex;align-items:baseline;gap:8px">
+          <span style="font-size:14px;color:var(--muted)">目前音域</span>
+          <span id="range-cur-title" style="font-size:18px;font-weight:700">${esc(title)}</span>
+          <span id="range-cur-span" style="font-size:14px;color:var(--ink-sub)">${esc(span)}</span>
+        </div>
+        <span style="font-size:13px;color:var(--muted)">${esc(myRangeSub)}</span>
+        <a href="#range-test" id="range-test-btn" class="btn-primary" style="min-height:48px">
+          ${SVG_ICONS.micWhite}試唱測音域
+        </a>
+      </div>
+
+      <div class="card" style="padding:12px 10px;gap:6px">
+        <span style="font-size:14px;color:var(--muted);padding:0 6px">選擇音域（點色條）</span>
+        <div id="range-selector-mount"></div>
+        <span style="font-size:12px;color:var(--muted);padding:0 6px">男聲：男低音、男中音、男高音　女聲：女低音、女中音、女高音</span>
+      </div>
+
+      <div class="card" style="gap:6px">
+        <span style="font-size:15px;font-weight:700">伴奏琴的範圍</span>
+        <div style="display:flex;justify-content:space-between;font-size:14px">
+          <span style="color:var(--muted)">直拿（兩排）</span>
+          <span id="range-accom-port" style="font-weight:700">${esc(accom.portrait.label)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:14px">
+          <span style="color:var(--muted)">橫拿（一排）</span>
+          <span id="range-accom-land" style="font-weight:700">${esc(accom.landscape.label)}</span>
+        </div>
+        <span style="font-size:12px;color:var(--muted);line-height:1.5">測過音域：鍵盤從你的最低音開始排，往上確保最高音也在鍵盤上。沒測過：照所選聲部的最低音。錄音頁仍可用 ◀ ▶ 臨時切換八度。</span>
+      </div>
+    </div>`;
+
+    renderVocalRangeSelector(document.getElementById('range-selector-mount'), {
+      selectedRangeName: settings.rangeName,
+      myRange: settings.myRange,
+      onSelectRange(nextName) {
+        settings = updateSettings({ rangeName: nextName, pianoOctaveShift: 0 });
+        renderContent();
+      },
+    });
+  }
+
+  renderContent();
+  return null;
+}
+
+// ---------- 3b. 試唱測音域 (#range-test) ----------
+
+function renderRangeTest(seq) {
+  const settings = loadSettings();
+  let method = 'twoNotes'; // 'twoNotes' | 'glide'
+  let phase = 'intro'; // 'intro' | 'measuring' | 'confirm'
+  let step = 'low'; // 'low' | 'high' | 'extend'
+  let low = null;
+  let high = null;
+  let steadyProgress = 0;
+  let hint = '唱你最低、還舒服的音，撐 1.5 秒';
+  let hintTone = 'normal';
+  let hasLowCandidate = false;
+  let glideElapsedSec = 0;
+  let liveSungMidi = null;
+  let micStarting = false;
+  let micError = null;
+
+  let detector = new SteadyNoteDetector(440);
+  let glideFrames = [];
+  let glideStartMs = null;
+  let glideTimer = null;
+  let glideBest = null;
+  let settleUntilMs = 0;
+  let lowCandidate = null;
+  let highCandidate = null;
+  let captureHandle = null;
+  let kbdCtrl = null;
+  let disposed = false;
+
+  function fmtRangeText(lo, hi) {
+    if (hi === null || hi === lo) return `${noteName(lo)}（1 個音）`;
+    return `${noteName(lo)}–${noteName(hi)}（共 ${hi - lo} 個半音）`;
+  }
+
+  function stopGlideTimer() {
+    if (glideTimer !== null) {
+      clearInterval(glideTimer);
+      glideTimer = null;
+    }
+    glideStartMs = null;
+  }
+
+  async function stopCapture() {
+    stopGlideTimer();
+    const h = captureHandle;
+    captureHandle = null;
+    if (h) {
+      await h.stop().catch(() => {});
+    }
+  }
+
+  function resetDetector(settleMs = 0) {
+    detector = new SteadyNoteDetector(440);
+    settleUntilMs = settleMs > 0 ? performance.now() + settleMs : 0;
+    steadyProgress = 0;
+  }
+
+  function updateLiveUI() {
+    if (disposed || seq !== renderSeq) return;
+    const noteEl = document.getElementById('rt-live-note');
+    const centsEl = document.getElementById('rt-live-cents');
+    const progFill = document.getElementById('rt-prog-fill');
+    const hintEl = document.getElementById('rt-hint');
+    const lowEl = document.getElementById('rt-low-val');
+    const highEl = document.getElementById('rt-high-val');
+    const spanEl = document.getElementById('rt-span-val');
+    const lowCandBtn = document.getElementById('rt-lowest-btn');
+
+    if (noteEl) {
+      if (liveSungMidi !== null && Number.isFinite(liveSungMidi)) {
+        const nearest = Math.round(liveSungMidi);
+        const cents = Math.round((liveSungMidi - nearest) * 100);
+        const sign = cents >= 0 ? '+' : '−';
+        noteEl.textContent = noteName(nearest);
+        if (centsEl) centsEl.textContent = `${sign}${Math.abs(cents)} cents`;
+      } else {
+        noteEl.textContent = '—';
+        if (centsEl) centsEl.textContent = '尚未偵測到人聲';
+      }
+    }
+
+    if (progFill) {
+      const pct =
+        method === 'glide'
+          ? Math.round((glideElapsedSec / GLIDE_MAX_DURATION_SEC) * 100)
+          : Math.round(steadyProgress * 100);
+      progFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    }
+    if (hintEl) {
+      hintEl.textContent =
+        method === 'glide' && low !== null
+          ? `已唱到 ${fmtRangeText(low, high)} · ${glideElapsedSec.toFixed(1)} / ${GLIDE_MAX_DURATION_SEC} 秒`
+          : hint;
+      hintEl.style.color =
+        hintTone === 'needHigher'
+          ? 'var(--danger-ink)'
+          : hintTone === 'good'
+            ? 'var(--ok)'
+            : 'var(--muted)';
+    }
+    if (lowEl) lowEl.textContent = low !== null ? noteName(low) : '—';
+    if (highEl) highEl.textContent = high !== null ? noteName(high) : '—';
+    if (spanEl) {
+      const curHi = high ?? (liveSungMidi !== null && low !== null ? Math.max(low, Math.round(liveSungMidi)) : null);
+      spanEl.textContent =
+        low !== null && curHi !== null ? `${noteName(low)}–${noteName(curHi)}` : '—';
+    }
+    if (lowCandBtn) lowCandBtn.disabled = !hasLowCandidate;
+
+    if (kbdCtrl) {
+      const targetMin =
+        method === 'twoNotes' && step === 'high' && low !== null
+          ? highNoteGap(low, low).targetMin
+          : null;
+      kbdCtrl.update({
+        liveSungMidi,
+        confirmedLowMidi: low,
+        confirmedHighMidi: method === 'twoNotes' && step === 'high' ? null : high,
+        highTargetMinMidi: targetMin,
+      });
+    }
+  }
+
+  function startGlideTimer() {
+    stopGlideTimer();
+    glideFrames = [];
+    glideElapsedSec = 0;
+    glideStartMs = performance.now();
+    glideTimer = setInterval(() => {
+      if (disposed || seq !== renderSeq || glideStartMs === null) return;
+      const elapsed = (performance.now() - glideStartMs) / 1000;
+      glideElapsedSec = Math.min(GLIDE_MAX_DURATION_SEC, elapsed);
+      const a = analyzeGlideFrames(glideFrames, 440);
+      const merged = mergeMeasuredRange(glideBest, a ? { low: a.rawLow, high: a.rawHigh } : null);
+      low = merged ? merged.low : null;
+      high = merged ? merged.high : null;
+      updateLiveUI();
+      if (elapsed >= GLIDE_MAX_DURATION_SEC) {
+        finalizeGlide();
+      }
+    }, 100);
+  }
+
+  function finalizeGlide() {
+    if (phase !== 'measuring' || method !== 'glide') return;
+    const a = analyzeGlideFrames(glideFrames, 440);
+    const merged = mergeMeasuredRange(glideBest, a ? { low: a.rawLow, high: a.rawHigh } : null);
+    if (!merged) {
+      hint = '沒有聽到聲音，請再滑一次';
+      hintTone = 'needHigher';
+      startGlideTimer();
+      updateLiveUI();
+      return;
+    }
+    glideBest = merged;
+    low = merged.low;
+    high = merged.high;
+    goConfirm();
+  }
+
+  function goConfirm() {
+    stopGlideTimer();
+    liveSungMidi = null;
+    phase = 'confirm';
+    renderView();
+  }
+
+  function acceptLow(midi) {
+    low = midi;
+    high = null;
+    highCandidate = null;
+    step = 'high';
+    resetDetector(800);
+    hint = `最低音已確認（${noteName(midi)}）！可以先停一下，再唱最高音`;
+    hintTone = 'good';
+    renderView();
+  }
+
+  function handleFrame(frame) {
+    if (phase !== 'measuring' || disposed || seq !== renderSeq) return;
+    const hasPitch = frame.hz > 0 && Number.isFinite(frame.hz);
+    const sungFloat = hasPitch ? hzToMidi(frame.hz, 440) : NaN;
+    liveSungMidi = Number.isFinite(sungFloat) ? sungFloat : null;
+
+    if (method === 'glide') {
+      glideFrames.push({ t: frame.t, hz: frame.hz });
+      updateLiveUI();
+      return;
+    }
+
+    if (performance.now() < settleUntilMs) {
+      updateLiveUI();
+      return;
+    }
+
+    const status = detector.push({ t: frame.t, hz: frame.hz });
+
+    if (step === 'low') {
+      if (status.locked && status.midi !== null) {
+        acceptLow(status.midi);
+        return;
+      }
+      const peek = detector.peekStable(0.5);
+      if (peek !== null && (lowCandidate === null || peek < lowCandidate)) {
+        lowCandidate = peek;
+        hasLowCandidate = true;
+      }
+      steadyProgress = status.progress;
+      if (!hasPitch) {
+        hint = '唱你最低、還舒服的音，撐 1.5 秒';
+        hintTone = 'normal';
+      } else if (status.stdCents !== null && status.stdCents >= 40) {
+        hint = '音高跳動較大，請保持穩定';
+        hintTone = 'normal';
+      } else {
+        hint = '偵測穩定中，請再撐一下…';
+        hintTone = 'normal';
+      }
+      updateLiveUI();
+      return;
+    }
+
+    if (low === null) return;
+
+    if (step === 'high') {
+      const peek = detector.peekStable(0.5);
+      if (peek !== null && peek > low && (highCandidate === null || peek > highCandidate)) {
+        highCandidate = peek;
+      }
+      if (status.locked && status.midi !== null) {
+        const g = highNoteGap(low, status.midi);
+        if (g.reached) {
+          high = status.midi;
+          steadyProgress = 1;
+          goConfirm();
+          return;
+        }
+        if (status.midi > low && (highCandidate === null || status.midi > highCandidate)) {
+          highCandidate = status.midi;
+        }
+        resetDetector();
+        hint = `${noteName(status.midi)} 離最低音太近，請往上唱到 ${noteName(g.targetMin)} 以上（還差 ${g.missingSemitones} 個半音）`;
+        hintTone = 'needHigher';
+        updateLiveUI();
+        return;
+      }
+      const gap = hasPitch ? highNoteGap(low, sungFloat) : null;
+      if (gap && !gap.reached) {
+        steadyProgress = 0;
+        hint = `請往上唱到 ${noteName(gap.targetMin)} 以上（還差 ${gap.missingSemitones} 個半音）`;
+        hintTone = 'needHigher';
+        updateLiveUI();
+        return;
+      }
+      steadyProgress = status.progress;
+      if (!hasPitch) {
+        hint = `請唱最高、還舒服的音（${noteName(highNoteGap(low, low).targetMin)} 以上）`;
+        hintTone = 'normal';
+      } else if (status.stdCents !== null && status.stdCents >= 40) {
+        hint = '音高跳動較大，請保持穩定';
+        hintTone = 'normal';
+      } else {
+        hint = '偵測穩定中，請再撐一下…';
+        hintTone = 'normal';
+      }
+      updateLiveUI();
+      return;
+    }
+
+    // extend（想重測：只擴大不縮小）
+    steadyProgress = status.progress;
+    if (status.locked && status.midi !== null) {
+      const m = status.midi;
+      const hi = high ?? low;
+      if (m < low) {
+        low = m;
+        hint = `最低音更新為 ${noteName(m)}！`;
+        hintTone = 'good';
+      } else if (m > hi) {
+        high = m;
+        hint = `最高音更新為 ${noteName(m)}！`;
+        hintTone = 'good';
+      } else {
+        hint = `${noteName(m)} 在已測範圍內，試試更低或更高`;
+        hintTone = 'normal';
+      }
+      resetDetector(800);
+    }
+    updateLiveUI();
+  }
+
+  async function startMeasuring(selectedMethod) {
+    method = selectedMethod;
+    micError = null;
+    micStarting = true;
+    resetDetector();
+    glideFrames = [];
+    glideBest = null;
+    lowCandidate = null;
+    highCandidate = null;
+    hasLowCandidate = false;
+    step = 'low';
+    low = null;
+    high = null;
+    glideElapsedSec = 0;
+    liveSungMidi = null;
+    hint = method === 'glide' ? '從最低滑到最高，再滑回來' : '唱你最低、還舒服的音，撐 1.5 秒';
+    hintTone = 'normal';
+    renderView();
+
+    try {
+      captureHandle = await startRangePitchCapture({
+        onFrame: handleFrame,
+        onEnded() {
+          if (disposed || seq !== renderSeq) return;
+          micError = '麥克風已中斷，請重新開始';
+          void stopCapture();
+          phase = 'intro';
+          renderView();
+        },
+      });
+      if (disposed || seq !== renderSeq) {
+        await stopCapture();
+        return;
+      }
+      micStarting = false;
+      phase = 'measuring';
+      renderView();
+      if (method === 'glide') startGlideTimer();
+    } catch (err) {
+      micStarting = false;
+      micError =
+        err instanceof MicPermissionError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : '無法啟動麥克風，請稍後再試';
+      await stopCapture();
+      phase = 'intro';
+      renderView();
+    }
+  }
+
+  function renderView() {
+    if (disposed || seq !== renderSeq) return;
+
+    const headerHtml = `<div class="topbar">
+      <h1 style="margin:0;font-size:20px;font-weight:700;flex:1">試唱測音域</h1>
+      <a href="#range" id="range-test-close-btn" class="icon-btn" style="margin-right:-10px" aria-label="關閉">${SVG_ICONS.close}</a>
+    </div>`;
+
+    if (phase === 'confirm' && low !== null) {
+      const hiVal = high ?? low;
+      const res = buildMeasuredRangeResult(low, hiVal, method);
+      const recPart = VOCAL_RANGE_PARTS.find((p) => p.name === res.recommended?.rangeName);
+      const accom = computeAccompanimentRange({
+        rangeName: MY_RANGE_NAME,
+        myRange: res.ok ? res.myRange : { low, high: hiVal, raw: [low, hiVal] },
+        octaveShift: 0,
+      });
+
+      appEl.innerHTML = `<div class="page" id="view-range-test" data-view="range-test">
+        ${headerHtml}
+        <div class="card" style="align-items:center;gap:6px">
+          <span style="font-size:14px;color:var(--muted)">測到的範圍，滿意嗎？</span>
+          <span style="font-size:38px;font-weight:700">${esc(noteName(low))} – ${esc(noteName(hiVal))}</span>
+          <span style="font-size:14px;color:var(--ink-sub)">共 ${hiVal - low} 個半音</span>
+          ${recPart ? `<span style="margin-top:4px;padding:4px 12px;border-radius:999px;background:${recPart.color};color:${recPart.darkText ? '#1d2433' : '#ffffff'};font-size:14px;font-weight:700">最接近：${esc(recPart.name)} ${esc(recPart.englishName)}</span>` : ''}
+        </div>
+
+        <div id="rt-confirm-kbd"></div>
+
+        <div class="card" style="gap:8px">
+          <span style="font-size:15px;font-weight:700">存成「我的音域」之後</span>
+          <div style="display:flex;justify-content:space-between;font-size:14px">
+            <span style="color:var(--muted)">伴奏琴（直拿兩排）</span>
+            <span style="font-weight:700">${esc(accom.portrait.label)}</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:14px">
+            <span style="color:var(--muted)">伴奏琴（橫拿一排）</span>
+            <span style="font-weight:700">${esc(accom.landscape.label)}</span>
+          </div>
+          <span style="font-size:12px;color:var(--muted);line-height:1.5">${
+            res.ok && !res.narrow
+              ? `練習時適合的範圍會內縮 1 個半音（${noteName(res.myRange.low)}–${noteName(res.myRange.high)}），跟 SingPitch-Lite 一樣。`
+              : '跨度較小，會照實際測到的範圍存成「我的音域」。'
+          }</span>
+        </div>
+
+        <p style="margin:0;font-size:13px;color:var(--ink-sub);line-height:1.6">想重測：保留這次結果再唱一次，只有更低或更高才會更新。</p>
+
+        <div style="margin-top:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">
+          <button type="button" id="rt-want-retest-btn" class="btn-outline">想重測</button>
+          <button type="button" id="rt-done-best-btn" class="btn-primary">盡力了</button>
+        </div>
+      </div>`;
+
+      const kbd = createRangeTestKeyboard(document.getElementById('rt-confirm-kbd'), {
+        needleColor: settings.needleColor,
+        showBottomBar: true,
+        barColor: '#34a853',
+      });
+      kbd.update({ confirmedLowMidi: low, confirmedHighMidi: hiVal });
+
+      document.getElementById('rt-want-retest-btn').addEventListener('click', () => {
+        if (method === 'twoNotes') {
+          resetDetector();
+          step = 'extend';
+          hint = `再唱一次：比 ${noteName(low)} 更低、或比 ${noteName(hiVal)} 更高才會更新`;
+          hintTone = 'normal';
+          phase = 'measuring';
+          renderView();
+        } else {
+          hint = '再滑一次，只會擴大範圍';
+          hintTone = 'normal';
+          phase = 'measuring';
+          renderView();
+          startGlideTimer();
+        }
+      });
+
+      document.getElementById('rt-done-best-btn').addEventListener('click', async () => {
+        await stopCapture();
+        const finalRes = buildMeasuredRangeResult(low, hiVal, method);
+        if (finalRes.ok) {
+          updateSettings({
+            myRange: finalRes.myRange,
+            rangeName: MY_RANGE_NAME,
+            pianoOctaveShift: 0,
+          });
+        }
+        navigate('range');
+      });
+      return;
+    }
+
+    const methodSegHtml = `<div class="seg-group seg-2" id="rt-method-seg">
+      <button type="button" class="seg-btn" data-m="twoNotes" aria-pressed="${method === 'twoNotes'}">最低＋最高</button>
+      <button type="button" class="seg-btn" data-m="glide" aria-pressed="${method === 'glide'}">滑音</button>
+    </div>`;
+
+    if (phase === 'intro') {
+      appEl.innerHTML = `<div class="page" id="view-range-test" data-view="range-test">
+        ${headerHtml}
+        ${methodSegHtml}
+        <div class="card" style="gap:8px">
+          <span style="font-size:17px;font-weight:700">${method === 'twoNotes' ? '測出你的最低音與最高音' : '滑音快速測音域'}</span>
+          <span style="font-size:14px;color:var(--ink-sub);line-height:1.5">${
+            method === 'twoNotes'
+              ? '先唱最低、再唱最高的穩定音（各撐約 1.5–2 秒）。鍵盤會跟著你的聲音變色，穩定後就確認下來。'
+              : '從最低音輕鬆滑唱到最高音再滑回來（約 5–10 秒），鍵盤會即時塗出你唱到的範圍。'
+          }</span>
+        </div>
+        <div id="rt-intro-kbd"></div>
+        ${micError ? `<div class="notice-banner notice-danger" role="alert">${SVG_ICONS.warnTri}<span>${esc(micError)}</span></div>` : ''}
+        <p style="margin:0;font-size:12px;color:var(--muted);text-align:center">測量過程不會播放任何鋼琴或伴奏聲，請直接清唱。</p>
+        <button type="button" id="range-test-start-btn" class="btn-primary" style="margin-top:auto" ${micStarting ? 'disabled' : ''}>
+          ${micStarting ? '正在開啟麥克風…' : '開始'}
+        </button>
+      </div>`;
+
+      createRangeTestKeyboard(document.getElementById('rt-intro-kbd'), {
+        needleColor: settings.needleColor,
+      });
+
+      document.querySelectorAll('#rt-method-seg .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          method = btn.dataset.m === 'glide' ? 'glide' : 'twoNotes';
+          renderView();
+        });
+      });
+
+      document.getElementById('range-test-start-btn').addEventListener('click', () => {
+        void startMeasuring(method);
+      });
+      return;
+    }
+
+    // measuring phase
+    const targetMin =
+      method === 'twoNotes' && step === 'high' && low !== null
+        ? highNoteGap(low, low).targetMin
+        : null;
+
+    let stepTitle = '步驟 1：最低音';
+    let stepDesc = '唱你最低、還舒服的音，撐 1.5 秒';
+    if (method === 'glide') {
+      stepTitle = '滑音測量中';
+      stepDesc = '從最低滑到最高，再滑回來（最多 10 秒）';
+    } else if (step === 'high' && targetMin !== null) {
+      stepTitle = '步驟 2：最高音';
+      stepDesc = `換唱最高、還舒服的音（${noteName(targetMin)} 以上，鍵盤藍條），撐 1.5 秒`;
+    } else if (step === 'extend') {
+      stepTitle = '擴大音域範圍';
+      stepDesc = '再挑戰一次：唱得更低或更高，撐 1.5 秒';
+    }
+
+    let btnRowHtml = '';
+    if (method === 'twoNotes' && step === 'low') {
+      btnRowHtml = `<button type="button" id="rt-retry-step-btn" class="btn-outline">重唱</button>
+        <button type="button" id="rt-lowest-btn" class="btn-primary" ${hasLowCandidate ? '' : 'disabled'}>這是我最低了</button>`;
+    } else if (method === 'twoNotes' && step === 'high') {
+      btnRowHtml = `<button type="button" id="rt-redo-low-btn" class="btn-outline">重測最低音</button>
+        <button type="button" id="rt-cant-higher-btn" class="btn-primary">唱不上去了</button>`;
+    } else {
+      btnRowHtml = `<button type="button" id="rt-retry-step-btn" class="btn-outline">重唱</button>
+        <button type="button" id="rt-finish-btn" class="btn-primary">完成</button>`;
+    }
+
+    appEl.innerHTML = `<div class="page" id="view-range-test" data-view="range-test">
+      ${headerHtml}
+      ${methodSegHtml}
+      <div class="card" style="gap:6px">
+        ${low !== null && method === 'twoNotes' && step === 'high' ? `<span style="font-size:13px;color:var(--ok);font-weight:700">✓ 最低音已確認：${esc(noteName(low))}</span>` : ''}
+        <span style="font-size:17px;font-weight:700">${esc(stepTitle)}</span>
+        <span style="font-size:14px;color:var(--ink-sub);line-height:1.5">${esc(stepDesc)}</span>
+      </div>
+
+      <div class="card" style="align-items:center;gap:4px">
+        <span style="font-size:13px;color:var(--muted)">目前音高</span>
+        <span id="rt-live-note" style="font-size:50px;font-weight:700;line-height:1.1">—</span>
+        <span id="rt-live-cents" style="font-size:14px;color:var(--muted)">尚未偵測到人聲</span>
+        <div style="width:100%;display:flex;flex-direction:column;gap:4px;margin-top:6px">
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
+            <span>${method === 'glide' ? '滑音時間' : '穩定度'}</span>
+            <span id="rt-hint" aria-live="polite">${esc(hint)}</span>
+          </div>
+          <div class="range-progress-track"><div id="rt-prog-fill" class="range-progress-fill"></div></div>
+        </div>
+      </div>
+
+      <div id="rt-live-kbd"></div>
+
+      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--ink-sub);padding:0 4px">
+        <span>最低音 <b id="rt-low-val">—</b></span>
+        <span>最高音 <b id="rt-high-val">—</b></span>
+        <span>目前範圍 <b id="rt-span-val">—</b></span>
+      </div>
+
+      <p style="margin:0;font-size:12px;color:var(--muted);text-align:center">測量過程不會播放任何鋼琴或伴奏聲，請直接清唱。</p>
+
+      <div style="margin-top:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">
+        ${btnRowHtml}
+      </div>
+    </div>`;
+
+    kbdCtrl = createRangeTestKeyboard(document.getElementById('rt-live-kbd'), {
+      needleColor: settings.needleColor,
+      showBottomBar: true,
+      barColor: '#4ca4ff',
+    });
+    updateLiveUI();
+
+    document.querySelectorAll('#rt-method-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextM = btn.dataset.m === 'glide' ? 'glide' : 'twoNotes';
+        if (nextM !== method) void startMeasuring(nextM);
+      });
+    });
+
+    document.getElementById('rt-retry-step-btn')?.addEventListener('click', () => {
+      if (method === 'twoNotes') {
+        resetDetector();
+        hint = '請重新唱出穩定音高';
+        hintTone = 'normal';
+        updateLiveUI();
+      } else {
+        startGlideTimer();
+      }
+    });
+
+    document.getElementById('rt-lowest-btn')?.addEventListener('click', () => {
+      if (lowCandidate !== null) acceptLow(lowCandidate);
+    });
+
+    document.getElementById('rt-redo-low-btn')?.addEventListener('click', () => {
+      resetDetector();
+      low = null;
+      high = null;
+      lowCandidate = null;
+      highCandidate = null;
+      hasLowCandidate = false;
+      step = 'low';
+      hint = '請重新唱出最低音';
+      hintTone = 'normal';
+      renderView();
+    });
+
+    document.getElementById('rt-cant-higher-btn')?.addEventListener('click', () => {
+      if (low === null) return;
+      high = highCandidate ?? low;
+      goConfirm();
+    });
+
+    document.getElementById('rt-finish-btn')?.addEventListener('click', () => {
+      if (method === 'glide') finalizeGlide();
+      else goConfirm();
+    });
+  }
+
+  renderView();
+
+  return () => {
+    disposed = true;
+    void stopCapture();
+  };
 }
 
 // ---------- 4. 延遲校正 (#calibrate) ----------
@@ -920,109 +1652,236 @@ function renderCalibrate(seq) {
   };
 }
 
-// ---------- 5. 錄音中 (#record) ----------
+// ---------- 5. 錄音頁三狀態：準備中 → 錄音中 ⇄ 暫停中 (#record) ----------
 
 async function renderRecord(seq) {
   let settings = loadSettings();
-  const bpm = settings.bpm;
+  let bpm = settings.bpm;
   const timeSig = settings.timeSig;
   const countInBars = settings.countInBars;
   const latencyMs = settings.calibration.speaker?.latencyMs ?? 0;
-  let metEnabled = settings.metronome.enabled;
 
   const beatsPerBar = timeSig.num || 4;
-  const barSec = (60 / bpm) * (4 / (timeSig.den || 4)) * beatsPerBar;
-  const countInSec = countInBars * barSec;
+  const beatUnitSec = () => (60 / bpm) * (4 / (timeSig.den || 4));
+  const barDurationSec = () => beatUnitSec() * beatsPerBar;
+
+  let recState = 'ready'; // 'ready' | 'recording' | 'paused'
+  let previewMetOn = false;
+  let recMetOn = true;
+  let onlyCountIn = Boolean(settings.metronome?.onlyCountIn);
+  let metVol = settings.metronome?.volume ?? 0.8;
+
+  let pauseInfo = null; // { pauseSongSec, bar, beat, resumeBar, resumeSongSec }
+  let currentBar = 1;
+  let currentBeat = 0;
+  let isCountIn = true;
+  let countInTargetTotal = countInBars * beatsPerBar;
+  let warnedAudibleKey = false;
+
+  const landQuery = window.matchMedia('(orientation: landscape) and (max-height: 500px)');
+  const getDrawerKey = () => (landQuery.matches ? 'recordLandscape' : 'recordPortrait');
+  const getDrawerPref = () => settings.pianoDrawer?.[getDrawerKey()] || null;
 
   appEl.innerHTML = `<div class="page page-record" id="view-record" data-view="record">
     <div class="rec-topbar">
       <div class="rec-status-row">
-        <span style="width:12px;height:12px;border-radius:6px;background:var(--danger);flex-shrink:0"></span>
-        <span id="rec-state-label" style="font-size:16px;font-weight:700;color:var(--danger-ink)">準備中</span>
-        <span id="rec-elapsed" style="font-size:16px;font-weight:700;font-variant-numeric:tabular-nums">0:00</span>
-        <span class="rec-timesig" style="margin-left:auto;font-size:14px;color:var(--muted)">${timeSig.num}/${timeSig.den}</span>
-        <span id="rec-metro-mount"></span>
+        <a href="#setup" id="rec-back-btn" class="icon-btn back-btn" aria-label="返回">${SVG_ICONS.back}</a>
+        <h1 id="rec-title" class="portrait-only" style="margin:0;font-size:20px;font-weight:700">準備錄音</h1>
+        <span id="rec-state-pill" class="rec-state-pill is-ready">
+          <span class="rec-dot"></span>
+          <span id="rec-pill-text">準備中</span>
+        </span>
       </div>
-      <div class="beat-card rec-beat-card">
-        <div class="beat-bar-wrap" style="display:flex;flex-direction:column">
-          <span id="rec-bar-caption" style="font-size:12px;color:var(--muted)">預備</span>
-          <span id="rec-bar-num" class="beat-bar-num" style="font-size:32px;font-weight:700;line-height:1.1">${beatsPerBar * countInBars}</span>
+
+      <div class="rec-metro-card">
+        <div class="rec-metro-top">
+          <span id="rec-metro-mount"></span>
+          <div id="rec-metro-right" style="flex:1;display:flex;align-items:center;min-width:0">
+            <div id="rec-metro-ready-info" style="display:flex;flex-direction:column;gap:2px">
+              <span style="font-size:13px;color:var(--ink-sub)">${timeSig.num}/${timeSig.den}</span>
+              <span id="rec-metro-hint" style="font-size:11px;color:var(--muted)">點中間開始／停止（試聽）</span>
+            </div>
+            <div id="rec-beat-inline" class="rec-beat-inline hidden">
+              <span id="rec-bar-num" class="beat-bar-num">${beatsPerBar * countInBars}</span>
+              <div id="rec-beat-boxes" class="beat-boxes" style="grid-template-columns:repeat(${beatsPerBar},minmax(0,1fr))">
+                ${Array.from({ length: beatsPerBar }, () => '<div class="beat-box"></div>').join('')}
+              </div>
+            </div>
+          </div>
         </div>
-        <div id="rec-beat-boxes" class="beat-boxes" style="grid-template-columns:repeat(${beatsPerBar},minmax(0,1fr))">
-          ${Array.from({ length: beatsPerBar }, () => '<div class="beat-box"></div>').join('')}
+        <div class="rec-metro-sub">
+          <label class="rec-metro-vol-label">
+            音量
+            <input type="range" id="rec-met-vol" min="0" max="100" value="${Math.round(metVol * 100)}">
+            <span id="rec-met-vol-val" class="portrait-only" style="width:34px;text-align:right;font-variant-numeric:tabular-nums">${Math.round(metVol * 100)}%</span>
+          </label>
+          <label class="rec-only-countin" title="勾選後錄音不會有滴答聲">
+            <input type="checkbox" id="rec-only-countin" ${onlyCountIn ? 'checked' : ''}>
+            <span>只響預備拍</span>
+          </label>
         </div>
       </div>
     </div>
 
+    <div id="rec-key-warn" class="notice-banner notice-warn hidden" role="status" style="padding:6px 12px;font-size:12px">
+      ${SVG_ICONS.warnTri}<span>琴聲會被錄進去</span>
+    </div>
+
     <div class="rec-middle">
-      <div class="pitch-canvas-wrap">
+      <div class="pitch-canvas-wrap" id="rec-pitch-wrap">
         <canvas id="rec-pitch-canvas" class="pitch-canvas" aria-label="即時音高線"></canvas>
+        <span id="rec-pause-badge-top" class="pitch-pause-badge-top hidden"></span>
+        <span id="rec-pause-badge-bot" class="pitch-pause-badge-bottom hidden"></span>
       </div>
       <div class="rec-side">
         <div class="rec-meter-row">
           ${SVG_ICONS.micSm}
-          <div class="meter-track"><div id="rec-level-bar" class="meter-fill"></div></div>
+          <div class="meter-track-peak">
+            <div id="rec-level-bar" class="meter-fill"></div>
+            <div class="meter-tick-6db" title="-6 dBFS"></div>
+          </div>
+          <span id="rec-peak-led" class="peak-led" role="status" aria-label="音量燈：無聲"></span>
+          <span id="rec-clip-count" class="clip-count-text">破音 0</span>
         </div>
-        <p class="rec-hint portrait-only">即時音高只是參考，錄完會重新精算。請保持畫面開啟。</p>
-        <div class="rec-actions">
-          <button type="button" id="rec-retry-btn" class="btn-sm-outline rec-retry-btn" style="width:88px;min-height:48px;font-size:15px;font-weight:700">重錄</button>
-          <button type="button" id="rec-stop-btn" class="stop-circle-btn" aria-label="停止錄音">
-            <span class="stop-square"></span>
-          </button>
-          <span class="portrait-only" style="width:88px;font-size:12px;color:var(--muted);text-align:center">按方塊停止</span>
-        </div>
+        <div id="rec-actions" class="rec-actions-v2"></div>
       </div>
     </div>
 
     <div id="rec-piano-mount" class="rec-piano-mount"></div>
   </div>`;
 
-  const stateLabel = document.getElementById('rec-state-label');
-  const elapsedEl = document.getElementById('rec-elapsed');
-  const barCaption = document.getElementById('rec-bar-caption');
+  const recTitleEl = document.getElementById('rec-title');
+  const statePillEl = document.getElementById('rec-state-pill');
+  const pillTextEl = document.getElementById('rec-pill-text');
+  const readyInfoEl = document.getElementById('rec-metro-ready-info');
+  const metroHintEl = document.getElementById('rec-metro-hint');
+  const beatInlineEl = document.getElementById('rec-beat-inline');
   const barNumEl = document.getElementById('rec-bar-num');
   const beatBoxes = [...document.querySelectorAll('#rec-beat-boxes .beat-box')];
+  const pitchWrapEl = document.getElementById('rec-pitch-wrap');
+  const pitchCanvasEl = document.getElementById('rec-pitch-canvas');
+  const pauseBadgeTop = document.getElementById('rec-pause-badge-top');
+  const pauseBadgeBot = document.getElementById('rec-pause-badge-bot');
   const levelBar = document.getElementById('rec-level-bar');
-  const stopBtn = document.getElementById('rec-stop-btn');
-  const retryBtn = document.getElementById('rec-retry-btn');
+  const peakLed = document.getElementById('rec-peak-led');
+  const clipCountEl = document.getElementById('rec-clip-count');
+  const actionsEl = document.getElementById('rec-actions');
+  const keyWarnEl = document.getElementById('rec-key-warn');
 
-  const metroBtn = createMetronomeButton({
-    bpm,
-    enabled: metEnabled,
-    timeSig,
-    onToggle() {
-      metEnabled = !metEnabled;
-      settings = updateSettings({ metronome: { enabled: metEnabled } });
-      recorder.setMetronome({ enabled: metEnabled });
-      metroBtn.update({ enabled: metEnabled });
-    },
-  });
-  document.getElementById('rec-metro-mount').appendChild(metroBtn.el);
+  const recorder = new SingRecorder();
+  const pitchCtrl = createPitchCanvas(pitchCanvasEl, { bpm, timeSig });
+  let disposed = false;
+  let busyProcessing = false;
+  let rafId = 0;
+  let latestSongSec = 0;
+  let keyWarnTimer = null;
+  let previewReadyPromise = Promise.resolve(false);
 
-  const pitchCtrl = createPitchCanvas(document.getElementById('rec-pitch-canvas'), { bpm, timeSig });
-  const pianoCtrl = createPianoPanel(document.getElementById('rec-piano-mount'), {
+  function syncPitchHeight() {
+    pitchCanvasEl.style.height = '';
+    pitchCtrl.resize();
+  }
+
+  const initDrawer = getDrawerPref();
+  const pianoCtrl = createAccompanimentPiano(document.getElementById('rec-piano-mount'), {
+    rangeName: settings.rangeName,
+    myRange: settings.myRange,
+    octaveShift: settings.pianoOctaveShift,
+    pianoSoundEnabled: settings.pianoSoundEnabled,
     needleColor: settings.needleColor,
     litColor: settings.litColor,
     showCLabels: settings.showCLabels,
-    collapsed: false,
-    expandedHeight: 112,
-    legendText: '定位線：你正在唱的音高　亮鍵：最接近的音',
-    interactiveAudio: false,
+    isLandscape: landQuery.matches,
+    collapsed: initDrawer ? initDrawer.collapsed : false,
+    expandedHeight: initDrawer?.ratio ? Math.round(initDrawer.ratio * (landQuery.matches ? 220 : 380)) : undefined,
+    defaultHeight: landQuery.matches ? 116 : 254,
+    maxHeight: landQuery.matches ? 160 : 330,
+    onOctaveChange(nextShift) {
+      settings = updateSettings({ pianoOctaveShift: nextShift });
+    },
+    onSoundToggle(enabled) {
+      settings = updateSettings({ pianoSoundEnabled: enabled });
+    },
+    onAudibleKeyPress() {
+      if (recState === 'recording' && !warnedAudibleKey) {
+        warnedAudibleKey = true;
+        keyWarnEl.classList.remove('hidden');
+        clearTimeout(keyWarnTimer);
+        keyWarnTimer = setTimeout(() => keyWarnEl.classList.add('hidden'), 3200);
+      }
+    },
+    onDrawerDragLive({ collapsed, height }) {
+      syncPitchHeight(collapsed, height);
+    },
+    onDrawerChange({ collapsed, height }) {
+      const ratio = Math.max(0.15, Math.min(0.85, height / (landQuery.matches ? 220 : 380)));
+      settings = updateSettings({
+        pianoDrawer: { [getDrawerKey()]: { collapsed, ratio } },
+      });
+      syncPitchHeight(collapsed, collapsed ? 18 : height);
+    },
   });
 
-  const recorder = new SingRecorder();
-  let disposed = false;
-  let stopping = false;
-  let rafId = 0;
-  let latestSongSec = -countInSec;
-  let currentBar = 1;
-  let currentBeat = 0;
-  let isCountIn = true;
+  syncPitchHeight(initDrawer ? initDrawer.collapsed : false, initDrawer?.ratio ? Math.round(initDrawer.ratio * 380) : 254);
+
+  const metroCtrl = createTransportMetronome({
+    bpm,
+    enabled: previewMetOn,
+    locked: false,
+    timeSig,
+    onToggle() {
+      if (recState === 'ready') {
+        previewMetOn = !previewMetOn;
+        recorder.setPreviewMetronome({
+          enabled: previewMetOn,
+          bpm,
+          timeSig,
+          volume: metVol,
+        });
+        metroCtrl.update({ enabled: previewMetOn, playing: previewMetOn });
+      } else {
+        recMetOn = !recMetOn;
+        recorder.setMetronome({ enabled: recMetOn });
+        metroCtrl.update({ enabled: recMetOn });
+      }
+    },
+    onBpmChange(nextBpm) {
+      if (recState !== 'ready') return;
+      bpm = nextBpm;
+      settings = updateSettings({ bpm });
+      pitchCtrl.setMeter({ bpm, timeSig });
+      if (previewMetOn) {
+        recorder.setPreviewMetronome({ enabled: true, bpm, timeSig, volume: metVol });
+      }
+      metroCtrl.update({ bpm });
+    },
+  });
+  document.getElementById('rec-metro-mount').appendChild(metroCtrl.el);
+
+  document.getElementById('rec-met-vol').addEventListener('input', (e) => {
+    const pct = Number(e.target.value);
+    metVol = pct / 100;
+    const valSpan = document.getElementById('rec-met-vol-val');
+    if (valSpan) valSpan.textContent = `${pct}%`;
+    settings = updateSettings({ metronome: { volume: metVol } });
+    if (recState === 'ready' && previewMetOn) {
+      recorder.setPreviewMetronome({ enabled: true, volume: metVol });
+    } else if (recState === 'recording') {
+      recorder.setMetronome({ volume: metVol });
+    }
+  });
+
+  document.getElementById('rec-only-countin').addEventListener('change', (e) => {
+    onlyCountIn = e.target.checked;
+    settings = updateSettings({ metronome: { onlyCountIn } });
+    if (recState === 'recording') {
+      recorder.setMetronome({ onlyCountIn });
+    }
+  });
 
   function renderBeatBoxes() {
     if (isCountIn) {
-      barCaption.textContent = '預備';
-      const remaining = Math.max(1, countInBars * beatsPerBar - ((currentBar - 1) * beatsPerBar + (currentBeat - 1)));
+      const remaining = Math.max(1, countInTargetTotal - ((currentBar - 1) * beatsPerBar + (currentBeat - 1)));
       barNumEl.textContent = String(remaining);
       beatBoxes.forEach((box, i) => {
         box.className = 'beat-box';
@@ -1035,7 +1894,6 @@ async function renderRecord(seq) {
         }
       });
     } else {
-      barCaption.textContent = '小節';
       barNumEl.textContent = String(currentBar);
       beatBoxes.forEach((box, i) => {
         box.className = 'beat-box';
@@ -1052,115 +1910,232 @@ async function renderRecord(seq) {
     }
   }
 
+  function renderStateChrome() {
+    const isLand = landQuery.matches;
+    if (recState === 'ready') {
+      recTitleEl.textContent = '準備錄音';
+      statePillEl.className = 'rec-state-pill is-ready';
+      pillTextEl.textContent = '準備中';
+      readyInfoEl.classList.remove('hidden');
+      metroHintEl.textContent = '點中間開始／停止（試聽）';
+      beatInlineEl.classList.add('hidden');
+      pauseBadgeTop.classList.add('hidden');
+      pauseBadgeBot.classList.add('hidden');
+      metroCtrl.update({ enabled: previewMetOn, locked: false, bpm });
+
+      actionsEl.innerHTML = `<button type="button" id="rec-start-btn" class="rec-circle-wrap is-danger-label" aria-label="錄音（先響 ${countInBars} 小節預備拍）">
+        <span class="rec-main-circle"><span class="rec-red-dot"></span></span>
+        <span>${isLand ? '錄音' : `錄音（先響 ${countInBars} 小節預備拍）`}</span>
+      </button>`;
+      document.getElementById('rec-start-btn').addEventListener('click', () => void handleStart());
+    } else if (recState === 'recording') {
+      recTitleEl.textContent = '錄音中';
+      statePillEl.className = 'rec-state-pill is-recording';
+      pillTextEl.textContent = `${isLand ? '錄音中 ' : ''}${fmtDuration(Math.max(0, latestSongSec))}`;
+      readyInfoEl.classList.add('hidden');
+      beatInlineEl.classList.remove('hidden');
+      pauseBadgeTop.classList.add('hidden');
+      pauseBadgeBot.classList.add('hidden');
+      metroCtrl.update({ enabled: recMetOn, locked: true, bpm });
+
+      actionsEl.innerHTML = `${isLand ? '' : '<span style="width:60px"></span>'}
+        <button type="button" id="rec-pause-btn" class="rec-circle-wrap" aria-label="錄音中・按一下暫停">
+          <span class="rec-main-circle"><span class="rec-red-dot"></span></span>
+          <span>${isLand ? '暫停' : '錄音中・按一下暫停'}</span>
+        </button>
+        <button type="button" id="rec-stop-btn" class="rec-circle-wrap" aria-label="完成">
+          <span class="rec-sub-circle"><span class="rec-dark-square"></span></span>
+          <span>完成</span>
+        </button>`;
+      document.getElementById('rec-pause-btn').addEventListener('click', () => void handlePause());
+      document.getElementById('rec-stop-btn').addEventListener('click', () => void handleFinish());
+    } else {
+      // paused
+      const pSec = pauseInfo?.pauseSongSec ?? 0;
+      recTitleEl.textContent = '暫停';
+      statePillEl.className = 'rec-state-pill is-paused';
+      pillTextEl.textContent = `暫停 ${fmtDuration(pSec)}`;
+      readyInfoEl.classList.remove('hidden');
+      metroHintEl.textContent = '暫停中速度鎖定';
+      beatInlineEl.classList.add('hidden');
+      pauseBadgeTop.classList.remove('hidden');
+      pauseBadgeBot.classList.remove('hidden');
+      pauseBadgeTop.textContent = `‖ 暫停在第 ${pauseInfo?.bar ?? 1} 小節第 ${pauseInfo?.beat ?? 1} 拍`;
+      pauseBadgeBot.textContent = `繼續 ▶ 先響 1 小節，從第 ${pauseInfo?.resumeBar ?? 1} 小節接著錄`;
+      metroCtrl.update({ enabled: recMetOn, locked: true, bpm });
+
+      actionsEl.innerHTML = `<button type="button" id="rec-retry-btn" class="rec-circle-wrap" aria-label="重錄">
+          <span class="rec-sub-circle">${SVG_ICONS.retryArrow}</span>
+          <span>重錄</span>
+        </button>
+        <button type="button" id="rec-resume-btn" class="rec-circle-wrap" aria-label="暫停中・按一下繼續">
+          <span class="rec-main-circle">${SVG_ICONS.pauseBars}</span>
+          <span>${isLand ? '繼續' : '暫停中・按一下繼續'}</span>
+        </button>
+        <button type="button" id="rec-stop-btn" class="rec-circle-wrap" aria-label="完成">
+          <span class="rec-sub-circle"><span class="rec-dark-square"></span></span>
+          <span>完成</span>
+        </button>`;
+      document.getElementById('rec-retry-btn').addEventListener('click', () => void handleResetToReady());
+      document.getElementById('rec-resume-btn').addEventListener('click', () => void handleResume());
+      document.getElementById('rec-stop-btn').addEventListener('click', () => void handleFinish());
+    }
+  }
+
   function startAnimationLoop() {
     cancelAnimationFrame(rafId);
     const tick = () => {
       if (disposed || seq !== renderSeq) return;
       if (recorder.ctx && recorder.active) {
-        latestSongSec = recorder.ctx.currentTime - recorder.t0 - recorder.countInDurationSec;
-        elapsedEl.textContent = latestSongSec >= 0 ? fmtDuration(latestSongSec) : '0:00';
-        metroBtn.update({
-          enabled: metEnabled,
-          playing: true,
-          bpm,
-          timeSig,
-          sec: recorder.ctx.currentTime - recorder.t0,
-          firstBeat: 0,
-        });
+        if (recState === 'recording') {
+          latestSongSec =
+            recorder.currentStartSongSec +
+            (recorder.ctx.currentTime - recorder.t0 - recorder.countInDurationSec);
+          pillTextEl.textContent = `${landQuery.matches ? '錄音中 ' : ''}${fmtDuration(Math.max(0, latestSongSec))}`;
+          metroCtrl.update({
+            enabled: recMetOn,
+            playing: true,
+            locked: true,
+            bpm,
+            timeSig,
+            sec: recorder.ctx.currentTime - recorder.t0,
+            firstBeat: 0,
+          });
+          pitchCtrl.draw(latestSongSec);
+        } else if (recState === 'ready') {
+          latestSongSec = recorder.ctx.currentTime - recorder.previewBaseT;
+          const metPlaying = Boolean(previewMetOn && recorder.metronome?.running);
+          metroCtrl.update({
+            enabled: previewMetOn,
+            playing: metPlaying,
+            locked: false,
+            bpm,
+            timeSig,
+            sec: metPlaying ? recorder.ctx.currentTime - recorder.metronome.t0 : 0,
+            firstBeat: 0,
+          });
+          pitchCtrl.draw(latestSongSec);
+        } else if (recState === 'paused') {
+          metroCtrl.update({ enabled: recMetOn, playing: false, locked: true, bpm });
+          pitchCtrl.draw(pauseInfo?.pauseSongSec ?? latestSongSec);
+        }
       }
-      pitchCtrl.draw(latestSongSec);
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
   }
 
-  async function beginTake() {
-    pitchCtrl.reset();
-    pianoCtrl.setValues({ targetMidi: null, sungMidi: null });
-    isCountIn = countInBars > 0;
-    currentBar = 1;
-    currentBeat = 0;
-    latestSongSec = -countInSec;
-    stateLabel.textContent = countInBars > 0 ? '預備拍' : '錄音中';
-    renderBeatBoxes();
-
+  async function handleStart() {
+    if (busyProcessing || recState !== 'ready') return;
+    busyProcessing = true;
     try {
-      await recorder.start({
+      const ok = await previewReadyPromise;
+      if (!ok || disposed || seq !== renderSeq || !recorder.active || recState !== 'ready') return;
+      previewMetOn = false;
+      recMetOn = true;
+      warnedAudibleKey = false;
+      pitchCtrl.reset();
+      isCountIn = countInBars > 0;
+      countInTargetTotal = countInBars * beatsPerBar;
+      currentBar = 1;
+      currentBeat = 0;
+      latestSongSec = -countInBars * barDurationSec();
+      recState = 'recording';
+      renderStateChrome();
+      renderBeatBoxes();
+
+      await recorder.startRecording({
         bpm,
         timeSig,
         countInBars,
         title: defaultTakeTitle(),
-        metronome: { enabled: metEnabled, volume: settings.metronome.volume },
+        metronome: { enabled: recMetOn, onlyCountIn, volume: metVol },
         onBeat({ bar, beat, countIn }) {
           if (disposed || seq !== renderSeq) return;
           isCountIn = countIn;
           currentBar = bar;
           currentBeat = beat;
-          stateLabel.textContent = countIn ? '預備拍' : '錄音中';
           renderBeatBoxes();
         },
-        onPitch({ songSec, hz, db }) {
-          if (disposed || seq !== renderSeq) return;
-          pitchCtrl.pushPoint({ songSec, hz, db });
-          if (hz > 0 && Number.isFinite(hz)) {
-            const m = 69 + 12 * Math.log2(hz / 440);
-            pianoCtrl.setValues({ targetMidi: Math.round(m), sungMidi: m });
-          } else {
-            pianoCtrl.setValues({ targetMidi: null, sungMidi: null });
-          }
-        },
-        onLevel(rmsDb) {
-          if (disposed || seq !== renderSeq) return;
-          const pct = Math.max(0, Math.min(100, ((rmsDb + 60) / 55) * 100));
-          levelBar.style.width = `${pct.toFixed(0)}%`;
-        },
-        onInterrupted(rec) {
-          if (disposed || seq !== renderSeq) return;
-          lastDiagnostics = { ...(lastDiagnostics || {}), recorder: rec?.diagnostics };
-          sessionNotice = '錄音因切換背景或麥克風中斷而停止，資料已保留在首頁「上次未完成的錄音」。';
-          navigate('setup');
-        },
       });
-      if (disposed || seq !== renderSeq) {
-        await recorder.cancel();
-        return;
-      }
-      startAnimationLoop();
-    } catch (err) {
-      if (disposed || seq !== renderSeq) return;
-      const isPerm = err instanceof MicPermissionError || err?.name === 'MicPermissionError';
-      appEl.innerHTML = `<div class="page" data-view="record">
-        <div class="topbar">
-          <a href="#setup" class="icon-btn back-btn" aria-label="返回設定">${SVG_ICONS.back}</a>
-          <h1>無法開始錄音</h1>
-        </div>
-        <div class="notice-banner notice-danger">${SVG_ICONS.warnTri}<span>${esc(isPerm ? '沒有麥克風權限，請在瀏覽器或系統設定中允許此網站使用麥克風，然後再試一次。' : err.message)}</span></div>
-        <a href="#setup" class="btn-primary" style="margin-top:auto">返回設定</a>
-      </div>`;
+    } finally {
+      busyProcessing = false;
     }
   }
 
-  retryBtn.addEventListener('click', async () => {
-    if (stopping) return;
-    retryBtn.disabled = true;
-    await recorder.cancel();
-    retryBtn.disabled = false;
-    await beginTake();
-  });
+  async function handlePause() {
+    if (busyProcessing || recState !== 'recording') return;
+    busyProcessing = true;
+    try {
+      const info = await recorder.pauseRecording();
+      if (!info || disposed || seq !== renderSeq) return;
+      pauseInfo = info;
+      recState = 'paused';
+      renderStateChrome();
+    } finally {
+      busyProcessing = false;
+    }
+  }
 
-  stopBtn.addEventListener('click', async () => {
-    if (stopping) return;
-    stopping = true;
-    stopBtn.disabled = true;
-    retryBtn.disabled = true;
+  async function handleResume() {
+    if (busyProcessing || recState !== 'paused' || !pauseInfo) return;
+    busyProcessing = true;
+    try {
+      const resumeBar = pauseInfo.resumeBar;
+      const resumeSongSec = pauseInfo.resumeSongSec;
+      isCountIn = true;
+      countInTargetTotal = beatsPerBar;
+      currentBar = 1;
+      currentBeat = 0;
+      latestSongSec = resumeSongSec - barDurationSec();
+      recState = 'recording';
+      renderStateChrome();
+      renderBeatBoxes();
+
+      await recorder.resumeRecording({
+        resumeSongSec,
+        metronome: { enabled: recMetOn, onlyCountIn, volume: metVol },
+        onBeat({ bar, beat, countIn }) {
+          if (disposed || seq !== renderSeq) return;
+          isCountIn = countIn;
+          currentBar = countIn ? bar : resumeBar + (bar - 1);
+          currentBeat = beat;
+          renderBeatBoxes();
+        },
+      });
+    } finally {
+      busyProcessing = false;
+    }
+  }
+
+  async function handleResetToReady() {
+    if (busyProcessing) return;
+    busyProcessing = true;
+    try {
+      await recorder.resetToReady();
+      pauseInfo = null;
+      warnedAudibleKey = false;
+      pitchCtrl.reset();
+      clipCountEl.textContent = '破音 0';
+      clipCountEl.classList.remove('has-clip');
+      recState = 'ready';
+      renderStateChrome();
+    } finally {
+      busyProcessing = false;
+    }
+  }
+
+  async function handleFinish() {
+    if (busyProcessing || (recState !== 'recording' && recState !== 'paused')) return;
+    busyProcessing = true;
     cancelAnimationFrame(rafId);
 
     const closeBusy = showBusyOverlay('分析中…', '正在擷取音高並建立 MIDI 音符');
     try {
-      const rec = await recorder.stop();
+      const rec = await recorder.finishRecording();
       lastDiagnostics = { ...(lastDiagnostics || {}), recorder: rec.diagnostics };
       const title = defaultTakeTitle();
-      const res = await runWorkerAnalysis(rec.samples, rec.rate, {
+      const res = await runWorkerAnalysis(rec.segments, rec.rate, {
         bpm,
         timeSig,
         countInBars,
@@ -1181,6 +2156,7 @@ async function renderRecord(seq) {
         curve: res.curve,
         key: res.key,
         tuning: res.tuning,
+        clipCount: rec.clipCount || 0,
       });
       if (!disposed && seq === renderSeq) {
         navigate('edit', id);
@@ -1194,15 +2170,107 @@ async function renderRecord(seq) {
     } finally {
       closeBusy();
     }
-  });
+  }
 
-  await beginTake();
+  const onOrientationChange = () => {
+    if (disposed || seq !== renderSeq) return;
+    const pref = getDrawerPref();
+    pianoCtrl.setOptions({
+      isLandscape: landQuery.matches,
+      collapsed: pref ? pref.collapsed : false,
+      defaultHeight: landQuery.matches ? 116 : 254,
+      maxHeight: landQuery.matches ? 160 : 330,
+      expandedHeight: pref?.ratio ? Math.round(pref.ratio * (landQuery.matches ? 220 : 380)) : undefined,
+    });
+    syncPitchHeight(pref ? pref.collapsed : false, pref?.ratio ? Math.round(pref.ratio * 380) : 254);
+    renderStateChrome();
+  };
+  landQuery.addEventListener('change', onOrientationChange);
+
+  renderStateChrome();
+
+  previewReadyPromise = (async () => {
+    try {
+      await recorder.openPreview({
+        bpm,
+        timeSig,
+        onPitch({ songSec, hz, db }) {
+          if (disposed || seq !== renderSeq) return;
+          if (recState !== 'paused') {
+            pitchCtrl.pushPoint({ songSec, hz, db });
+          }
+          if (hz > 0 && Number.isFinite(hz)) {
+            const m = 69 + 12 * Math.log2(hz / 440);
+            pianoCtrl.setValues({ targetMidi: Math.round(m), sungMidi: m });
+          } else {
+            pianoCtrl.setValues({ targetMidi: null, sungMidi: null });
+          }
+        },
+        onLevel(info) {
+          if (disposed || seq !== renderSeq) return;
+          const pct = Math.max(0, Math.min(100, ((info.peakDb + 48) / 48) * 100));
+          levelBar.style.width = `${pct.toFixed(0)}%`;
+          levelBar.style.background =
+            info.color === 'red'
+              ? '#e5383b'
+              : info.color === 'yellow'
+                ? '#eab308'
+                : '#34a853';
+
+          peakLed.className = `peak-led${info.color !== 'idle' ? ` is-${info.color}` : ''}`;
+          const ledLabel =
+            info.color === 'red'
+              ? '音量燈：破音'
+              : info.color === 'yellow'
+                ? '音量燈：接近過載'
+                : info.color === 'green'
+                  ? '音量燈：正常'
+                  : '音量燈：無聲';
+          peakLed.setAttribute('aria-label', ledLabel);
+
+          clipCountEl.textContent = `破音 ${info.clipCount}`;
+          clipCountEl.classList.toggle('has-clip', info.clipCount > 0);
+        },
+        onInterrupted(rec) {
+          if (disposed || seq !== renderSeq) return;
+          lastDiagnostics = { ...(lastDiagnostics || {}), recorder: rec?.diagnostics };
+          sessionNotice = '錄音因切換背景或麥克風中斷而停止，資料已保留在首頁「上次未完成的錄音」。';
+          navigate('setup');
+        },
+      });
+      if (disposed || seq !== renderSeq) {
+        await recorder.cancel();
+        return false;
+      }
+      const viewRec = document.getElementById('view-record');
+      if (viewRec) viewRec.dataset.micReady = '1';
+      startAnimationLoop();
+      return true;
+    } catch (err) {
+      if (disposed || seq !== renderSeq) return false;
+      const isPerm = err instanceof MicPermissionError || err?.name === 'MicPermissionError';
+      appEl.innerHTML = `<div class="page" data-view="record">
+        <div class="topbar">
+          <a href="#setup" class="icon-btn back-btn" aria-label="返回設定">${SVG_ICONS.back}</a>
+          <h1>無法開始錄音</h1>
+        </div>
+        <div class="notice-banner notice-danger">${SVG_ICONS.warnTri}<span>${esc(isPerm ? '沒有麥克風權限，請在瀏覽器或系統設定中允許此網站使用麥克風，然後再試一次。' : err.message)}</span></div>
+        <a href="#setup" class="btn-primary" style="margin-top:auto">返回設定</a>
+      </div>`;
+      return false;
+    }
+  })();
+
+  await previewReadyPromise;
 
   return () => {
     disposed = true;
+    clearTimeout(keyWarnTimer);
     cancelAnimationFrame(rafId);
+    landQuery.removeEventListener('change', onOrientationChange);
+    metroCtrl.dispose();
     pianoCtrl.dispose();
-    if (!stopping && recorder.active) {
+    if (!busyProcessing && recorder.active) {
       void recorder.cancel();
     }
   };
@@ -1270,6 +2338,10 @@ async function renderEdit(seq, takeId) {
     </div>
 
     <div id="edit-chips" class="chip-row portrait-only"></div>
+
+    <div id="edit-clip-warn" class="notice-banner notice-warn edit-clip-warn ${Number(take.clipCount) > 0 ? '' : 'hidden'}">
+      <span>這段有 ${Number(take.clipCount) || 0} 處破音，音高可能不準，建議重錄。</span>
+    </div>
 
     <div class="edit-subinfo portrait-only">
       <span>播放時節拍器跟著響，方便對拍</span>
@@ -1373,21 +2445,50 @@ async function renderEdit(seq, takeId) {
   const curveMidi = take.curve?.midi || new Float64Array(0);
   const curveTimes = take.curve?.times || new Float64Array(0);
   const curveDt = curveTimes.length > 1 ? curveTimes[1] - curveTimes[0] : 0.01;
-  const centerMidi = editor.notes.length
-    ? Math.round(editor.notes.reduce((a, n) => a + n.pitch, 0) / editor.notes.length)
-    : 60;
+  const rollCanvasEl = document.getElementById('edit-roll-canvas');
 
-  const pianoCtrl = createPianoPanel(document.getElementById('edit-piano-mount'), {
+  const getEditDrawerKey = () => (landQuery.matches ? 'editLandscape' : 'editPortrait');
+  const getEditDrawerPref = () => settings.pianoDrawer?.[getEditDrawerKey()] || null;
+  function syncEditRollHeight() {
+    rollCanvasEl.style.height = '';
+    roll?.resize();
+  }
+
+  let roll = null;
+  const initEditDrawer = getEditDrawerPref();
+  const initCollapsed = initEditDrawer ? initEditDrawer.collapsed : true;
+  const initExpandedH = initEditDrawer?.ratio
+    ? Math.round(initEditDrawer.ratio * (landQuery.matches ? 220 : 360))
+    : undefined;
+
+  const pianoCtrl = createAccompanimentPiano(document.getElementById('edit-piano-mount'), {
+    rangeName: settings.rangeName,
+    myRange: settings.myRange,
+    octaveShift: settings.pianoOctaveShift,
+    pianoSoundEnabled: settings.pianoSoundEnabled,
     needleColor: settings.needleColor,
     litColor: settings.litColor,
     showCLabels: settings.showCLabels,
-    collapsed: landQuery.matches ? settings.collapsePianoInLandscape : false,
-    expandedHeight: 100,
-    legendText: '亮鍵：播放到的 MIDI 音　定位線：錄音的音高',
-    centerMidi,
-    interactiveAudio: true,
-    onCollapseChange() {
-      setTimeout(() => roll?.resize(), 30);
+    isLandscape: landQuery.matches,
+    collapsed: initCollapsed,
+    expandedHeight: initExpandedH,
+    defaultHeight: landQuery.matches ? 110 : 210,
+    maxHeight: landQuery.matches ? 160 : 300,
+    onOctaveChange(nextShift) {
+      settings = updateSettings({ pianoOctaveShift: nextShift });
+    },
+    onSoundToggle(enabled) {
+      settings = updateSettings({ pianoSoundEnabled: enabled });
+    },
+    onDrawerDragLive({ collapsed, height }) {
+      syncEditRollHeight(collapsed, height);
+    },
+    onDrawerChange({ collapsed, height }) {
+      const ratio = Math.max(0.15, Math.min(0.85, height / (landQuery.matches ? 220 : 360)));
+      settings = updateSettings({
+        pianoDrawer: { [getEditDrawerKey()]: { collapsed, ratio } },
+      });
+      syncEditRollHeight(collapsed, collapsed ? 18 : height);
     },
   });
 
@@ -1478,7 +2579,7 @@ async function renderEdit(seq, takeId) {
   });
   player.mode = playMode;
 
-  const roll = new SingPianoRoll(document.getElementById('edit-roll-canvas'), {
+  roll = new SingPianoRoll(rollCanvasEl, {
     editor,
     curve: { midi: curveMidi, frameSeconds: curveDt },
     duration,
@@ -1606,16 +2707,25 @@ async function renderEdit(seq, takeId) {
 
   const onOrientationChange = () => {
     if (disposed || seq !== renderSeq) return;
+    const pref = getEditDrawerPref();
+    const isCollapsed = pref ? pref.collapsed : true;
+    const expH = pref?.ratio ? Math.round(pref.ratio * (landQuery.matches ? 220 : 360)) : undefined;
     pianoCtrl.setOptions({
-      collapsed: landQuery.matches ? settings.collapsePianoInLandscape : false,
+      isLandscape: landQuery.matches,
+      collapsed: isCollapsed,
+      expandedHeight: expH,
+      defaultHeight: landQuery.matches ? 110 : 210,
+      maxHeight: landQuery.matches ? 160 : 300,
     });
     updateEditButtons();
     setTimeout(() => {
-      roll.resize();
+      syncEditRollHeight(isCollapsed, isCollapsed ? 18 : (expH || (landQuery.matches ? 110 : 210)));
       pianoCtrl.resize();
     }, 30);
   };
   landQuery.addEventListener('change', onOrientationChange);
+
+  syncEditRollHeight(initCollapsed, initCollapsed ? 18 : (initExpandedH || (landQuery.matches ? 110 : 210)));
 
   updateEditButtons();
   syncPianoAt(0);
@@ -1844,6 +2954,8 @@ async function renderRoute() {
   if (route.view === 'home') cleanup = await renderHome(seq);
   else if (route.view === 'setup') cleanup = await renderSetup(seq);
   else if (route.view === 'settings') cleanup = renderSettings();
+  else if (route.view === 'range') cleanup = renderRange();
+  else if (route.view === 'range-test') cleanup = renderRangeTest(seq);
   else if (route.view === 'calibrate') cleanup = renderCalibrate(seq);
   else if (route.view === 'record') cleanup = await renderRecord(seq);
   else if (route.view === 'edit') cleanup = await renderEdit(seq, route.id);

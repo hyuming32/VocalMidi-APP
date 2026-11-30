@@ -1,12 +1,12 @@
 /**
  * Hash 路由解析與建構純函式。
- * 支援路由：#home、#setup、#settings、#calibrate、#record、#edit/<id>、#export/<id>。
+ * 支援路由：#home、#setup、#settings、#range、#range-test、#calibrate、#record、#edit/<id>、#export/<id>。
  */
 
 /**
  * 解析 location.hash 為結構化路由物件。
  * @param {string} hash
- * @returns {{ view: 'home' | 'setup' | 'settings' | 'calibrate' | 'record' | 'edit' | 'export', id?: string }}
+ * @returns {{ view: 'home' | 'setup' | 'settings' | 'range' | 'range-test' | 'calibrate' | 'record' | 'edit' | 'export', id?: string }}
  */
 export function parseHash(hash) {
   const raw = typeof hash === 'string' ? hash.replace(/^#/, '').trim() : '';
@@ -19,7 +19,14 @@ export function parseHash(hash) {
   const head = (slashIdx >= 0 ? clean.slice(0, slashIdx) : clean).toLowerCase();
   const tail = slashIdx >= 0 ? clean.slice(slashIdx + 1) : '';
 
-  if (head === 'setup' || head === 'settings' || head === 'calibrate' || head === 'record') {
+  if (
+    head === 'setup' ||
+    head === 'settings' ||
+    head === 'range' ||
+    head === 'range-test' ||
+    head === 'calibrate' ||
+    head === 'record'
+  ) {
     return { view: head };
   }
 

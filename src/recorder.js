@@ -7,6 +7,7 @@ import { clickIntervalSec, createClickBuffer, Metronome } from './metronome.js';
 import { GATE_DB } from './mic/pitchConfig.js';
 import { resolveEffectiveSampleRate } from './mic/sampleRate.js';
 import * as takeStore from './takeStore.js';
+import { createPeakMonitor } from './ui/peakMonitor.js';
 
 const CAPTURE_WORKLET_URL = new URL('./mic/capture.worklet.js', import.meta.url);
 const PITCH_WORKER_URL = new URL('./mic/pitch.worker.js', import.meta.url);
@@ -139,11 +140,12 @@ function computeRmsDb(samples) {
 }
 
 /**
- * 唱歌錄音器（主執行緒）。
+ * 唱歌錄音器（主執行緒）：支援「準備中 → 錄音中 ⇄ 暫停中」三狀態、多段續錄與 Peak 監測。
  */
 export class SingRecorder {
   constructor() {
-    this.active = false;
+    this.active = false; // Mic + AudioContext 是否開啟
+    this.recording = false; // 目前是否正在寫入段落 PCM
     this.interrupted = false;
     this.ctx = null;
     this.stream = null;
@@ -156,11 +158,21 @@ export class SingRecorder {
     this.wakeLock = null;
 
     this.chunks = [];
+    this.segments = [];
+    this.segIndex = 0;
+    this.currentCountInBars = 1;
+    this.currentStartSongSec = 0;
+
     this.t0 = 0;
     this.t0Frame = 0;
+    this.previewBaseT = 0;
     this.countInDurationSec = 0;
     this.effectiveRate = 48000;
     this.diagnostics = null;
+
+    this.bpm = 96;
+    this.timeSig = { num: 4, den: 4 };
+    this.title = 'Vocal';
 
     this.takeId = null;
     this.flushTimer = null;
@@ -172,39 +184,39 @@ export class SingRecorder {
     this.rateCheckDone = false;
     this.lastLevelMs = 0;
 
+    this.peakMonitor = createPeakMonitor();
+    this.onPitchCb = null;
+    this.onLevelCb = null;
+    this.onBeatCb = null;
     this.onInterruptedCb = null;
     this.visibilityHandler = null;
     this.trackEndedHandler = null;
-    this.stopPromise = null;
+    this.closePromise = null;
   }
 
   /**
-   * 開始錄音與節拍器。
+   * 開啟麥克風與即時音高／音量監測（進入「準備中」狀態，尚未寫入錄音段落）。
    * @param {{
-   *   bpm: number,
+   *   bpm?: number,
    *   timeSig?: { num: number, den: number },
-   *   countInBars?: number,
-   *   title?: string,
-   *   metronome?: { enabled?: boolean, volume?: number },
-   *   onPitch?: (info: { songSec: number, hz: number, db: number }) => void,
-   *   onBeat?: (info: { bar: number, beat: number, countIn: boolean, timeSec: number }) => void,
-   *   onLevel?: (rmsDb: number) => void,
-   *   onInterrupted?: (result: { samples: Float32Array, rate: number, droppedBlocks: number, diagnostics: object, interrupted: boolean }) => void,
-   * }} options
+   *   onPitch?: (info: { songSec: number, ctxTime: number, hz: number, db: number }) => void,
+   *   onLevel?: (info: { rmsDb: number, peakDb: number, color: string, clipCount: number, clipped: boolean }) => void,
+   *   onInterrupted?: (result: object) => void,
+   * }} [options]
    */
-  async start(options) {
+  async openPreview(options = {}) {
     if (this.active) {
       await this.cancel();
     }
 
-    const bpm = options.bpm ?? 96;
-    const timeSig = {
+    this.bpm = options.bpm ?? 96;
+    this.timeSig = {
       num: Math.max(1, Math.round(options.timeSig?.num ?? 4)),
       den: options.timeSig?.den ?? 4,
     };
-    const countInBars = Math.max(0, Math.round(options.countInBars ?? 1));
-    const title = options.title ?? 'Vocal';
-    const metOpts = options.metronome ?? {};
+    this.onPitchCb = options.onPitch ?? null;
+    this.onLevelCb = options.onLevel ?? null;
+    this.onInterruptedCb = options.onInterrupted ?? null;
 
     const stream = await openMicStream();
     let ctx;
@@ -222,21 +234,25 @@ export class SingRecorder {
     this.track = track;
     this.ctx = ctx;
     this.active = true;
+    this.recording = false;
     this.interrupted = false;
-    this.stopPromise = null;
+    this.closePromise = null;
     this.chunks = [];
+    this.segments = [];
+    this.segIndex = 0;
     this.flushedChunkCount = 0;
     this.storedChunkIndex = 0;
+    this.takeId = null;
 
-    this.t0 = ctx.currentTime + 0.3;
+    this.previewBaseT = ctx.currentTime;
+    this.t0 = ctx.currentTime;
     this.t0Frame = Math.round(this.t0 * ctx.sampleRate);
-    this.countInDurationSec = countInBars * timeSig.num * clickIntervalSec(bpm, timeSig);
     this.effectiveRate = ctx.sampleRate;
     this.rateMeasureStartMs = null;
     this.rateMeasureSamples = 0;
     this.rateCheckDone = false;
     this.lastLevelMs = 0;
-    this.onInterruptedCb = options.onInterrupted ?? null;
+    this.peakMonitor.reset();
 
     this.diagnostics = {
       ctxSampleRate: ctx.sampleRate,
@@ -250,20 +266,6 @@ export class SingRecorder {
       droppedBlocks: 0,
     };
 
-    try {
-      this.takeId = await takeStore.createTake({
-        bpm,
-        timeSig,
-        countInBars,
-        t0Frame: this.t0Frame,
-        rate: this.effectiveRate,
-        title,
-      });
-    } catch {
-      this.takeId = null;
-    }
-
-    // 螢幕常亮
     if (typeof navigator !== 'undefined' && navigator.wakeLock?.request) {
       try {
         this.wakeLock = await navigator.wakeLock.request('screen');
@@ -272,19 +274,19 @@ export class SingRecorder {
       }
     }
 
-    // 即時音高 Worker
     const worker = new Worker(PITCH_WORKER_URL, { type: 'module' });
     this.pitchWorker = worker;
     worker.postMessage({ type: 'init', rate: this.effectiveRate, gateDb: GATE_DB });
     worker.onmessage = (ev) => {
       const msg = ev.data;
-      if (msg?.type === 'frame' && this.active && options.onPitch) {
-        const songSec = msg.t - this.t0 - this.countInDurationSec;
-        options.onPitch({ songSec, hz: msg.hz, db: msg.db });
+      if (msg?.type === 'frame' && this.active && this.onPitchCb) {
+        const songSec = this.recording
+          ? this.currentStartSongSec + (msg.t - this.t0 - this.countInDurationSec)
+          : msg.t - this.previewBaseT;
+        this.onPitchCb({ songSec, ctxTime: msg.t, hz: msg.hz, db: msg.db });
       }
     };
 
-    // AudioWorklet 擷取管線
     const source = ctx.createMediaStreamSource(stream);
     const captureNode = new AudioWorkletNode(ctx, 'singpitch-capture', {
       numberOfInputs: 1,
@@ -304,11 +306,12 @@ export class SingRecorder {
 
       const samples = data.samples;
       const frame = data.frame;
-
-      // 保留一份供離線組裝與暫存，另一份複製傳給 pitchWorker
-      this.chunks.push({ frame, samples });
-
       const nowMs = performance.now();
+
+      if (this.recording) {
+        this.chunks.push({ frame, samples });
+      }
+
       if (!this.rateCheckDone) {
         if (this.rateMeasureStartMs === null) {
           this.rateMeasureStartMs = nowMs;
@@ -332,9 +335,10 @@ export class SingRecorder {
         }
       }
 
-      if (options.onLevel && nowMs - this.lastLevelMs >= 50) {
+      const peakInfo = this.peakMonitor.push(samples, nowMs, this.recording);
+      if (this.onLevelCb && (peakInfo.clipped || nowMs - this.lastLevelMs >= 50)) {
         this.lastLevelMs = nowMs;
-        options.onLevel(computeRmsDb(samples));
+        this.onLevelCb(peakInfo);
       }
 
       const pitchCopy = new Float32Array(samples);
@@ -352,29 +356,15 @@ export class SingRecorder {
     this.captureNode = captureNode;
     this.silentGain = silentGain;
 
-    // 節拍器
-    this.metronome = new Metronome(ctx, {
-      bpm,
-      timeSig,
-      countInBars,
-      enabled: metOpts.enabled ?? true,
-      volume: metOpts.volume ?? 0.8,
-      onBeat: options.onBeat,
-    });
-    this.metronome.start(this.t0);
-
-    // 每 2 秒將新收到的 PCM 分塊寫入 IndexedDB
-    this.flushTimer = setInterval(() => {
-      void this.flushPendingChunks();
-    }, 2000);
-
     // 監聽頁面切到背景或麥克風 track 結束
     const handleInterrupt = () => {
       if (!this.active) return;
-      this.interrupted = true;
-      void this.stop().then((result) => {
-        this.onInterruptedCb?.(result);
-      });
+      if (this.recording || this.segments.length > 0) {
+        this.interrupted = true;
+        void this.finishRecording().then((result) => {
+          this.onInterruptedCb?.(result);
+        });
+      }
     };
 
     if (typeof document !== 'undefined') {
@@ -392,16 +382,293 @@ export class SingRecorder {
     }
   }
 
+  /** 更新準備中試聽節拍器 */
+  setPreviewMetronome({ enabled, bpm, timeSig, volume, onBeat } = {}) {
+    if (!this.ctx || !this.active || this.recording) return;
+    if (bpm !== undefined) this.bpm = bpm;
+    if (timeSig !== undefined) {
+      this.timeSig = {
+        num: Math.max(1, Math.round(timeSig?.num ?? 4)),
+        den: timeSig?.den ?? 4,
+      };
+    }
+
+    if (!enabled) {
+      if (this.metronome) {
+        this.metronome.dispose();
+        this.metronome = null;
+      }
+      return;
+    }
+
+    if (
+      !this.metronome ||
+      this.metronome.timeSig.num !== this.timeSig.num ||
+      this.metronome.timeSig.den !== this.timeSig.den
+    ) {
+      this.metronome?.dispose();
+      this.metronome = new Metronome(this.ctx, {
+        bpm: this.bpm,
+        timeSig: this.timeSig,
+        countInBars: 0,
+        enabled: true,
+        onlyCountIn: false,
+        volume: volume ?? 0.8,
+        onBeat,
+      });
+      this.metronome.start(this.ctx.currentTime + 0.04, { countInBars: 0 });
+    } else {
+      if (onBeat !== undefined) this.metronome.onBeat = onBeat;
+      if (volume !== undefined) this.metronome.setVolume(volume);
+      if (bpm !== undefined && this.metronome.bpm !== this.bpm) {
+        this.metronome.setBpm(this.bpm);
+      }
+      if (!this.metronome.running) {
+        this.metronome.start(this.ctx.currentTime + 0.04, { countInBars: 0 });
+      }
+    }
+  }
+
+  /**
+   * 從「準備中」開始錄製第 1 段（含預備拍）。
+   */
+  async startRecording({
+    bpm = 96,
+    timeSig = { num: 4, den: 4 },
+    countInBars = 1,
+    title = 'Vocal',
+    metronome = {},
+    onBeat = null,
+  } = {}) {
+    if (!this.active || !this.ctx) {
+      throw new Error('麥克風尚未就緒');
+    }
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+
+    if (this.metronome) {
+      this.metronome.dispose();
+      this.metronome = null;
+    }
+
+    this.bpm = bpm;
+    this.timeSig = {
+      num: Math.max(1, Math.round(timeSig?.num ?? 4)),
+      den: timeSig?.den ?? 4,
+    };
+    this.title = title;
+    this.segments = [];
+    this.segIndex = 0;
+    this.currentCountInBars = Math.max(0, Math.round(countInBars));
+    this.currentStartSongSec = 0;
+    this.chunks = [];
+    this.flushedChunkCount = 0;
+    this.storedChunkIndex = 0;
+    this.peakMonitor.reset({ keepLatch: false });
+
+    this.t0 = this.ctx.currentTime + 0.15;
+    this.t0Frame = Math.round(this.t0 * this.ctx.sampleRate);
+    this.countInDurationSec =
+      this.currentCountInBars * this.timeSig.num * clickIntervalSec(this.bpm, this.timeSig);
+
+    try {
+      this.takeId = await takeStore.createTake({
+        bpm: this.bpm,
+        timeSig: this.timeSig,
+        countInBars: this.currentCountInBars,
+        t0Frame: this.t0Frame,
+        rate: this.effectiveRate,
+        title: this.title,
+      });
+    } catch {
+      this.takeId = null;
+    }
+
+    this.metronome = new Metronome(this.ctx, {
+      bpm: this.bpm,
+      timeSig: this.timeSig,
+      countInBars: this.currentCountInBars,
+      enabled: metronome.enabled !== undefined ? Boolean(metronome.enabled) : true,
+      onlyCountIn: Boolean(metronome.onlyCountIn),
+      volume: metronome.volume ?? 0.8,
+      onBeat,
+    });
+    this.recording = true;
+    this.metronome.start(this.t0, { countInBars: this.currentCountInBars });
+
+    if (this.flushTimer !== null) clearInterval(this.flushTimer);
+    this.flushTimer = setInterval(() => {
+      void this.flushPendingChunks();
+    }, 2000);
+  }
+
+  /**
+   * 暫停目前段落錄音並保留麥克風開啟，計算暫停點與下一小節接續位置。
+   * @returns {Promise<{
+   *   pauseSongSec: number,
+   *   bar: number,
+   *   beat: number,
+   *   resumeBar: number,
+   *   resumeSongSec: number
+   * }>}
+   */
+  async pauseRecording() {
+    if (!this.active || !this.ctx || !this.recording) {
+      return null;
+    }
+    const num = this.timeSig.num;
+    const den = this.timeSig.den;
+    const beatSec = clickIntervalSec(this.bpm, { num, den });
+    const barSec = beatSec * num;
+    const rawSongSec = this.currentStartSongSec + (this.ctx.currentTime - this.t0 - this.countInDurationSec);
+
+    if (this.metronome) {
+      this.metronome.dispose();
+      this.metronome = null;
+    }
+
+    this.recording = false;
+    if (this.flushTimer !== null) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+    await this.flushPendingChunks(true);
+
+    const { samples, droppedBlocks } = assemblePcmByFrame(this.chunks, this.t0Frame);
+    if (this.diagnostics) {
+      this.diagnostics.droppedBlocks += droppedBlocks;
+    }
+    this.segments.push({
+      segIndex: this.segIndex,
+      countInBars: this.currentCountInBars,
+      startSongSec: this.currentStartSongSec,
+      rate: this.effectiveRate,
+      samples,
+    });
+    this.chunks = [];
+    this.flushedChunkCount = 0;
+    this.storedChunkIndex = 0;
+
+    let bar = 1;
+    let beat = 1;
+    let resumeBar = 1;
+    if (rawSongSec >= 0) {
+      bar = Math.floor(rawSongSec / barSec + 1e-6) + 1;
+      const intoBar = rawSongSec - (bar - 1) * barSec;
+      beat = Math.min(num, Math.floor(intoBar / beatSec + 1e-6) + 1);
+      resumeBar = bar + 1;
+    } else {
+      bar = 1;
+      beat = 1;
+      resumeBar = 1;
+    }
+    const resumeSongSec = (resumeBar - 1) * barSec;
+
+    return {
+      pauseSongSec: Math.max(0, rawSongSec),
+      bar,
+      beat,
+      resumeBar,
+      resumeSongSec,
+    };
+  }
+
+  /**
+   * 從暫停後指定的下一小節開頭繼續錄製（前面先響 1 小節預備拍）。
+   */
+  async resumeRecording({ resumeSongSec, metronome = {}, onBeat = null } = {}) {
+    if (!this.active || !this.ctx || this.recording) return;
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+
+    this.segIndex += 1;
+    this.currentCountInBars = 1;
+    this.currentStartSongSec = Math.max(0, resumeSongSec || 0);
+    this.chunks = [];
+    this.flushedChunkCount = 0;
+    this.storedChunkIndex = 0;
+
+    this.t0 = this.ctx.currentTime + 0.15;
+    this.t0Frame = Math.round(this.t0 * this.ctx.sampleRate);
+    this.countInDurationSec =
+      this.currentCountInBars * this.timeSig.num * clickIntervalSec(this.bpm, this.timeSig);
+
+    this.metronome = new Metronome(this.ctx, {
+      bpm: this.bpm,
+      timeSig: this.timeSig,
+      countInBars: 1,
+      enabled: metronome.enabled !== undefined ? Boolean(metronome.enabled) : true,
+      onlyCountIn: Boolean(metronome.onlyCountIn),
+      volume: metronome.volume ?? 0.8,
+      onBeat,
+    });
+    this.recording = true;
+    this.metronome.start(this.t0, { countInBars: 1 });
+
+    if (this.flushTimer !== null) clearInterval(this.flushTimer);
+    this.flushTimer = setInterval(() => {
+      void this.flushPendingChunks();
+    }, 2000);
+  }
+
+  /**
+   * 重錄：丟掉所有段落與暫存，回到「準備中」（麥克風保持開啟）。
+   */
+  async resetToReady() {
+    this.recording = false;
+    if (this.flushTimer !== null) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.metronome) {
+      this.metronome.dispose();
+      this.metronome = null;
+    }
+    const oldTakeId = this.takeId;
+    this.takeId = null;
+    if (oldTakeId) {
+      try { await takeStore.remove(oldTakeId); } catch {}
+    }
+    this.chunks = [];
+    this.segments = [];
+    this.segIndex = 0;
+    this.flushedChunkCount = 0;
+    this.storedChunkIndex = 0;
+    this.peakMonitor.reset();
+  }
+
+  /**
+   * 兼容舊介面：一次開啟並開始錄音。
+   */
+  async start(options) {
+    await this.openPreview({
+      bpm: options.bpm,
+      timeSig: options.timeSig,
+      onPitch: options.onPitch,
+      onLevel: (info) => options.onLevel?.(info.rmsDb),
+      onInterrupted: options.onInterrupted,
+    });
+    await this.startRecording({
+      bpm: options.bpm ?? 96,
+      timeSig: options.timeSig,
+      countInBars: options.countInBars ?? 1,
+      title: options.title ?? 'Vocal',
+      metronome: options.metronome,
+      onBeat: options.onBeat,
+    });
+  }
+
   /** @private */
   async flushPendingChunks(force = false) {
-    if (!this.takeId || (!this.active && !force)) return;
+    if (!this.takeId || (!this.recording && !force)) return;
     const total = this.chunks.length;
     if (total <= this.flushedChunkCount) return;
 
     const batch = this.chunks.slice(this.flushedChunkCount, total);
     this.flushedChunkCount = total;
 
-    // 僅將 t0Frame 之後的樣本依序寫入分塊，方便復原時直接接續
     const mergedLen = batch.reduce((acc, c) => acc + c.samples.length, 0);
     if (mergedLen === 0) return;
 
@@ -415,42 +682,65 @@ export class SingRecorder {
 
     const idx = this.storedChunkIndex++;
     try {
-      await takeStore.appendChunk(this.takeId, idx, samples, { rate: this.effectiveRate });
+      await takeStore.appendSegmentChunk(
+        this.takeId,
+        this.segIndex,
+        idx,
+        samples,
+        {
+          countInBars: this.currentCountInBars,
+          startSongSec: this.currentStartSongSec,
+          rate: this.effectiveRate,
+        },
+        { rate: this.effectiveRate, clipCount: this.peakMonitor.clipCount },
+      );
     } catch {
       // IndexedDB 寫入失敗不中斷錄音
     }
   }
 
-  /** 即時更新節拍器開關與音量 */
-  setMetronome({ enabled, volume }) {
+  /** 即時更新節拍器開關、音量或只響預備拍 */
+  setMetronome({ enabled, volume, onlyCountIn }) {
     if (!this.metronome) return;
     if (enabled !== undefined) this.metronome.setEnabled(enabled);
     if (volume !== undefined) this.metronome.setVolume(volume);
+    if (onlyCountIn !== undefined) this.metronome.setOnlyCountIn(onlyCountIn);
   }
 
   /**
-   * 停止錄音並組裝完整單聲道 PCM。
-   * @returns {Promise<{ samples: Float32Array, rate: number, droppedBlocks: number, diagnostics: object, interrupted: boolean }>}
+   * 完成全部段落錄音，關閉麥克風並回傳所有段落與破音統計。
    */
+  async finishRecording() {
+    if (this.closePromise) return this.closePromise;
+    this.closePromise = this._doClose(false);
+    return this.closePromise;
+  }
+
+  /** 舊介面 stop()：回傳第一段相容格式，同時附上 segments 與 clipCount */
   async stop() {
-    if (this.stopPromise) return this.stopPromise;
-    this.stopPromise = this._doStop(false);
-    return this.stopPromise;
+    const res = await this.finishRecording();
+    if (!res) return null;
+    return {
+      ...res,
+      samples: res.segments[0]?.samples ?? new Float32Array(0),
+    };
   }
 
   /** 取消錄音並清除暫存 */
   async cancel() {
-    if (this.stopPromise) {
-      await this.stopPromise;
+    if (this.closePromise) {
+      await this.closePromise;
       return;
     }
-    this.stopPromise = this._doStop(true);
-    await this.stopPromise;
+    this.closePromise = this._doClose(true);
+    await this.closePromise;
   }
 
   /** @private */
-  async _doStop(isCancel) {
+  async _doClose(isCancel) {
+    const wasRecording = this.recording;
     this.active = false;
+    this.recording = false;
     const wasInterrupted = this.interrupted;
 
     if (this.flushTimer !== null) {
@@ -458,7 +748,7 @@ export class SingRecorder {
       this.flushTimer = null;
     }
 
-    if (!isCancel && wasInterrupted) {
+    if (!isCancel && wasInterrupted && wasRecording) {
       await this.flushPendingChunks(true);
     }
 
@@ -479,15 +769,9 @@ export class SingRecorder {
     if (this.captureNode) {
       try {
         this.captureNode.port.postMessage({ type: 'stop' });
-      } catch {
-        // 忽略
-      }
+      } catch {}
       this.captureNode.port.onmessage = null;
-      try {
-        this.captureNode.disconnect();
-      } catch {
-        // 忽略
-      }
+      try { this.captureNode.disconnect(); } catch {}
       this.captureNode = null;
     }
     if (this.source) {
@@ -525,26 +809,38 @@ export class SingRecorder {
     if (takeId && (isCancel || !wasInterrupted)) {
       try {
         await takeStore.remove(takeId);
-      } catch {
-        // 忽略清理錯誤
-      }
+      } catch {}
     }
 
     if (isCancel) {
       this.chunks = [];
+      this.segments = [];
       return null;
     }
 
-    const { samples, droppedBlocks } = assemblePcmByFrame(this.chunks, this.t0Frame);
-    this.chunks = [];
-    if (this.diagnostics) {
-      this.diagnostics.droppedBlocks = droppedBlocks;
+    if (wasRecording && this.chunks.length > 0) {
+      const { samples, droppedBlocks } = assemblePcmByFrame(this.chunks, this.t0Frame);
+      if (this.diagnostics) {
+        this.diagnostics.droppedBlocks += droppedBlocks;
+      }
+      this.segments.push({
+        segIndex: this.segIndex,
+        countInBars: this.currentCountInBars,
+        startSongSec: this.currentStartSongSec,
+        rate: this.effectiveRate,
+        samples,
+      });
     }
+    this.chunks = [];
+
+    const segments = this.segments;
+    this.segments = [];
 
     return {
-      samples,
+      segments,
       rate: this.effectiveRate,
-      droppedBlocks,
+      clipCount: this.peakMonitor.clipCount,
+      droppedBlocks: this.diagnostics?.droppedBlocks ?? 0,
       diagnostics: { ...this.diagnostics },
       interrupted: wasInterrupted,
     };
@@ -796,6 +1092,101 @@ export async function startMicPreview({ onLevel, onError } = {}) {
       cancelAnimationFrame(rafId);
       try { source.disconnect(); } catch {}
       try { analyser.disconnect(); } catch {}
+      for (const tr of stream.getTracks()) {
+        try { tr.stop(); } catch {}
+      }
+      try { await ctx.close(); } catch {}
+    },
+  };
+}
+
+/**
+ * 開啟「試唱測音域」純音高偵測（全程不播放任何聲音）。
+ * @param {{
+ *   onFrame: (frame: { t: number, hz: number, db: number }) => void,
+ *   onEnded?: () => void
+ * }} options
+ * @returns {Promise<{ stop: () => Promise<void> }>}
+ */
+export async function startRangePitchCapture({ onFrame, onEnded } = {}) {
+  const stream = await openMicStream();
+  let ctx;
+  try {
+    ctx = await createSharedAudioContext();
+  } catch (err) {
+    for (const tr of stream.getTracks()) tr.stop();
+    throw err;
+  }
+
+  let active = true;
+  let rate = ctx.sampleRate;
+  let measureStartMs = null;
+  let measureSamples = 0;
+  let rateDone = false;
+
+  const worker = new Worker(PITCH_WORKER_URL, { type: 'module' });
+  worker.postMessage({ type: 'init', rate, gateDb: GATE_DB });
+  worker.onmessage = (ev) => {
+    const msg = ev.data;
+    if (active && msg?.type === 'frame') {
+      onFrame?.({ t: msg.t, hz: msg.hz, db: msg.db });
+    }
+  };
+
+  const source = ctx.createMediaStreamSource(stream);
+  const captureNode = new AudioWorkletNode(ctx, 'singpitch-capture', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [1],
+  });
+  const silentGain = ctx.createGain();
+  silentGain.gain.value = 0;
+
+  captureNode.port.onmessage = (ev) => {
+    const data = ev.data;
+    if (!active || data?.type !== 'audio' || !data.samples) return;
+    const samples = data.samples;
+    const nowMs = performance.now();
+    if (!rateDone) {
+      if (measureStartMs === null) measureStartMs = nowMs;
+      measureSamples += samples.length;
+      const elapsed = nowMs - measureStartMs;
+      if (elapsed >= 1000) {
+        const res = resolveEffectiveSampleRate(ctx.sampleRate, Math.round((measureSamples * 1000) / elapsed));
+        if (res.corrected) {
+          rate = res.effectiveRate;
+          rateDone = true;
+          worker.postMessage({ type: 'rate', rate });
+        } else if (elapsed >= 2000) {
+          rateDone = true;
+        }
+      }
+    }
+    const copy = new Float32Array(samples);
+    worker.postMessage({ type: 'audio', samples: copy, frame: data.frame }, [copy.buffer]);
+  };
+
+  source.connect(captureNode);
+  captureNode.connect(silentGain);
+  silentGain.connect(ctx.destination);
+
+  const track = stream.getAudioTracks()[0] ?? null;
+  const onTrackEnded = () => {
+    if (active) onEnded?.();
+  };
+  track?.addEventListener('ended', onTrackEnded);
+
+  return {
+    async stop() {
+      if (!active) return;
+      active = false;
+      track?.removeEventListener('ended', onTrackEnded);
+      try { captureNode.port.postMessage({ type: 'stop' }); } catch {}
+      captureNode.port.onmessage = null;
+      try { captureNode.disconnect(); } catch {}
+      try { source.disconnect(); } catch {}
+      try { silentGain.disconnect(); } catch {}
+      try { worker.terminate(); } catch {}
       for (const tr of stream.getTracks()) {
         try { tr.stop(); } catch {}
       }

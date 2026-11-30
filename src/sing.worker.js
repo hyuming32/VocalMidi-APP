@@ -1,19 +1,24 @@
 /**
- * 離線唱歌轉 MIDI 處理 Worker：接收錄音 PCM 並呼叫 processTake。
+ * 離線唱歌轉 MIDI 處理 Worker：接收單段或分段錄音 PCM 並呼叫 processTake / processSegments。
  */
-import { processTake } from './sing.js';
+import { processSegments, processTake } from './sing.js';
 
 /**
  * 執行唱歌轉 MIDI 核心運算，並整理回傳資料與 transferable 清單（抽離供 Node 測試）。
- * @param {{ samples: Float32Array, rate: number, options?: object }} input
+ * @param {{ samples?: Float32Array, segments?: Array<object>, rate: number, options?: object }} input
  * @returns {{ payload: object, transferables: ArrayBuffer[] }}
  */
 export function runSingTask(input) {
-  const { samples, rate, options = {} } = input || {};
-  if (!(samples instanceof Float32Array)) {
-    throw new TypeError('samples 必須為 Float32Array');
+  const { samples, segments, rate, options = {} } = input || {};
+  let res;
+  if (Array.isArray(segments)) {
+    res = processSegments(segments, rate, options);
+  } else {
+    if (!(samples instanceof Float32Array)) {
+      throw new TypeError('samples 必須為 Float32Array');
+    }
+    res = processTake(samples, rate, options);
   }
-  const res = processTake(samples, rate, options);
   const payload = {
     type: 'done',
     notes: res.notes,
