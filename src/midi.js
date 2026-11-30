@@ -20,12 +20,17 @@ function chunk(events) {
   return [0x4d, 0x54, 0x72, 0x6b, ...u32(data.length), ...data];
 }
 
-export function tempoMap(bpm, firstBeat = 0) {
-  const beat = 60 / bpm, bar = 4 * beat;
+export function tempoMap(bpm, firstBeat = 0, timeSig = { num: 4, den: 4 }) {
+  const num = timeSig?.num ?? 4;
+  const den = timeSig?.den ?? 4;
+  const beat = 60 / bpm;
+  const unitBeats = 4 / den;
+  const bar = num * unitBeats * beat;
   const phase = (((firstBeat || 0) % bar) + bar) % bar;
-  if (phase < 0.05) return [[0, 0, beat, 4]];
-  const n = Math.max(1, roundHalfEven(phase / beat));
-  return [[0, 0, phase / n, n], [phase, n, beat, 4]];
+  if (phase < 0.05) return [[0, 0, beat, num]];
+  const n = Math.max(1, roundHalfEven(phase / (unitBeats * beat)));
+  const pickupBeats = n * unitBeats;
+  return [[0, 0, phase / pickupBeats, n], [phase, pickupBeats, beat, num]];
 }
 
 function ticksAt(seconds, segments, ppq) {
@@ -36,13 +41,15 @@ function ticksAt(seconds, segments, ppq) {
   return 0;
 }
 
-export function writeMidi(notes, { bpm = 120, ppq = 480, name = 'Vocal Melody', channel = 0, program = 0, firstBeat = 0, key = null } = {}) {
-  const segments = tempoMap(bpm, firstBeat);
+export function writeMidi(notes, { bpm = 120, ppq = 480, name = 'Vocal Melody', channel = 0, program = 0, firstBeat = 0, key = null, timeSig = { num: 4, den: 4 } } = {}) {
+  const den = timeSig?.den ?? 4;
+  const dd = Math.round(Math.log2(den));
+  const segments = tempoMap(bpm, firstBeat, timeSig);
   const conductor = [[0, meta(0x03, utf8('Tempo'))]];
   if (key) conductor.push([0, meta(0x59, [key.sharps & 0xff, key.minor ? 1 : 0])]);
   for (const [, beats, length, num] of segments) {
     const tick = roundHalfEven(beats * ppq);
-    conductor.push([tick, meta(0x58, [num, 2, 24, 8])]);
+    conductor.push([tick, meta(0x58, [num, dd, 24, 8])]);
     const us = roundHalfEven(length * 1e6);
     conductor.push([tick, meta(0x51, [(us >> 16) & 255, (us >> 8) & 255, us & 255])]);
   }
