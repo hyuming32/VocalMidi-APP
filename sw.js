@@ -1,11 +1,20 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-ecde02d';
+const VERSION = '0.1.0-23cc8cc';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
+  'sing.html', 'sing.css', 'sing-app.js',
   'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js',
   'src/midi.js', 'src/wav.js', 'src/mp4audio.js', 'src/jobstore.js', 'src/editing.js', 'src/synth.js',
-  'src/roll.js', 'src/player.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'src/roll.js', 'src/player.js',
+  'src/key.js', 'src/latency.js', 'src/sing.js', 'src/sing.worker.js',
+  'src/metronome.js', 'src/recorder.js', 'src/takeStore.js',
+  'src/singSettings.js', 'src/singLibrary.js', 'src/singExport.js',
+  'src/mic/capture.worklet.js', 'src/mic/fftLite.js', 'src/mic/pitch.worker.js', 'src/mic/pitchConfig.js',
+  'src/mic/pitchTracker.js', 'src/mic/sampleRate.js', 'src/mic/yin.js',
+  'src/ui/piano.js', 'src/ui/metronomeIcon.js', 'src/ui/pitchCanvas.js', 'src/ui/singPianoRoll.js',
+  'src/ui/router.js', 'src/ui/tapTempo.js',
+  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

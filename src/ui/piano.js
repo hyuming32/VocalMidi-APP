@@ -1,0 +1,982 @@
+/**
+ * 對音鋼琴元件：移植自 _ref/lite/pianoGeometry.ts 與 PianoKeyboard.tsx。
+ * 包含真實鋼琴幾何計算、88 鍵立體 SVG 繪製、定位線白邊、自動捲動與收合／高度拖曳拉桿。
+ */
+
+/** 白鍵間隙比例（以白鍵中心距 W = 1.0 為基準） */
+export const WHITE_GAP = 0.04;
+export const BLACK_WIDTH = 0.52;
+export const BLACK_TOP_WIDTH = 0.45;
+export const BLACK_LENGTH_RATIO = 0.63;
+
+/** 完整 88 鍵範圍：A0 (21) 至 C8 (108) */
+export const FULL_PIANO_LOW_MIDI = 21;
+export const FULL_PIANO_HIGH_MIDI = 108;
+
+/** 黑鍵中心相對於該八度 C 左緣的距離（以 W 為單位） */
+export const BLACK_KEY_CENTERS = Object.freeze({
+  1: 0.92,
+  3: 2.08,
+  6: 3.90,
+  8: 5.00,
+  10: 6.10,
+});
+
+const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]);
+
+/** 鋼琴尺寸比例 presets */
+export const PIANO_PRESETS = Object.freeze({
+  real: {
+    aspectRatio: 6.38,
+    blackWidth: BLACK_WIDTH,
+    blackTopWidth: BLACK_TOP_WIDTH,
+    blackLengthRatio: BLACK_LENGTH_RATIO,
+  },
+  korg: {
+    aspectRatio: 3.1,
+    blackWidth: 0.50,
+    blackTopWidth: 0.43,
+    blackLengthRatio: 0.62,
+  },
+  tablet: {
+    aspectRatio: 4.6,
+    blackWidth: BLACK_WIDTH,
+    blackTopWidth: BLACK_TOP_WIDTH,
+    blackLengthRatio: BLACK_LENGTH_RATIO,
+  },
+});
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+/** 判斷 MIDI 音高是否為黑鍵 */
+export function isBlackMidi(midi) {
+  const pc = ((Math.round(midi) % 12) + 12) % 12;
+  return BLACK_PITCH_CLASSES.has(pc);
+}
+
+/** 將 MIDI 數字轉為音名（如 C4） */
+export function midiToNoteName(midi) {
+  const m = Math.round(midi);
+  const name = NOTE_NAMES[((m % 12) + 12) % 12];
+  const octave = Math.floor(m / 12) - 1;
+  return `${name}${octave}`;
+}
+
+function whiteOffsetOfC(lowMidi, cMidi) {
+  let count = 0;
+  if (cMidi >= lowMidi) {
+    for (let m = lowMidi; m < cMidi; m++) {
+      if (!isBlackMidi(m)) count++;
+    }
+  } else {
+    for (let m = cMidi; m < lowMidi; m++) {
+      if (!isBlackMidi(m)) count--;
+    }
+  }
+  return count;
+}
+
+/**
+ * 依真實鋼琴幾何比例計算每個白鍵與黑鍵的座標與尺寸。
+ * @param {{
+ *   lowMidi?: number,
+ *   highMidi?: number,
+ *   W?: number,
+ *   preset?: 'real' | 'korg' | 'tablet',
+ *   height?: number,
+ *   fillHeight?: boolean
+ * }} [options]
+ */
+export function layoutKeyboard(options = {}) {
+  const {
+    lowMidi = FULL_PIANO_LOW_MIDI,
+    highMidi = FULL_PIANO_HIGH_MIDI,
+    W = 1.0,
+    preset = 'korg',
+    height,
+    fillHeight = false,
+  } = options;
+
+  const spec = PIANO_PRESETS[preset] || PIANO_PRESETS.korg;
+  const theoreticalWhiteLen = spec.aspectRatio * W;
+  const whiteLen =
+    height !== undefined && Number.isFinite(height)
+      ? fillHeight
+        ? Math.max(0, height)
+        : Math.max(0, Math.min(theoreticalWhiteLen, height))
+      : theoreticalWhiteLen;
+
+  const rawBlackLen =
+    fillHeight && height !== undefined && Number.isFinite(height)
+      ? spec.blackLengthRatio * whiteLen
+      : spec.blackLengthRatio * theoreticalWhiteLen;
+  const blackLen =
+    height !== undefined && Number.isFinite(height)
+      ? Math.max(0, Math.min(rawBlackLen, 0.75 * height))
+      : rawBlackLen;
+
+  const gapPx = WHITE_GAP * W;
+  const whiteDrawW = (1 - WHITE_GAP) * W;
+  const blackDrawW = spec.blackWidth * W;
+  const blackTopW = spec.blackTopWidth * W;
+
+  const whites = [];
+  const blacks = [];
+
+  for (let m = lowMidi; m <= highMidi; m++) {
+    if (!isBlackMidi(m)) {
+      const slotIdx = whites.length;
+      whites.push({
+        midi: m,
+        x: slotIdx * W + gapPx / 2,
+        w: whiteDrawW,
+        len: whiteLen,
+      });
+    } else {
+      const pc = ((m % 12) + 12) % 12;
+      const centerRatio = BLACK_KEY_CENTERS[pc];
+      const cMidi = m - pc;
+      const octaveStart = whiteOffsetOfC(lowMidi, cMidi) * W;
+      const x = octaveStart + centerRatio * W - blackDrawW / 2;
+      blacks.push({
+        midi: m,
+        x,
+        w: blackDrawW,
+        len: blackLen,
+        topW: blackTopW,
+      });
+    }
+  }
+
+  return {
+    lowMidi,
+    highMidi,
+    W,
+    preset,
+    whites,
+    blacks,
+    totalWidth: whites.length * W,
+    theoreticalWhiteLen,
+    whiteLen,
+    blackLen,
+  };
+}
+
+/** 命中測試：黑鍵優先，否則回傳白鍵 MIDI 編號 */
+export function keyAt(x, y, layout) {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    x < 0 ||
+    x > layout.totalWidth ||
+    y < 0 ||
+    y > layout.whiteLen
+  ) {
+    return null;
+  }
+
+  for (const bk of layout.blacks) {
+    if (y <= bk.len && x >= bk.x && x <= bk.x + bk.w) {
+      return bk.midi;
+    }
+  }
+
+  for (const wk of layout.whites) {
+    if (y <= wk.len && x >= wk.x && x <= wk.x + wk.w) {
+      return wk.midi;
+    }
+  }
+
+  const slotIdx = Math.min(
+    layout.whites.length - 1,
+    Math.max(0, Math.floor(x / layout.W)),
+  );
+  return layout.whites[slotIdx]?.midi ?? null;
+}
+
+function integerKeyCenterX(midi, layout) {
+  const rounded = Math.round(midi);
+  if (!isBlackMidi(rounded)) {
+    const wk = layout.whites.find((w) => w.midi === rounded);
+    return wk ? wk.x + wk.w / 2 : null;
+  }
+  const bk = layout.blacks.find((b) => b.midi === rounded);
+  return bk ? bk.x + bk.w / 2 : null;
+}
+
+/** 依浮點 MIDI 音高內插計算定位線的水平 x 座標 */
+export function needleXForMidi(midiFloat, layout) {
+  if (!Number.isFinite(midiFloat)) return null;
+  if (midiFloat < layout.lowMidi - 0.5 || midiFloat > layout.highMidi + 0.5) {
+    return null;
+  }
+  const clamped = Math.max(layout.lowMidi, Math.min(layout.highMidi, midiFloat));
+  const m0 = Math.floor(clamped);
+  const m1 = Math.ceil(clamped);
+
+  const x0 = integerKeyCenterX(m0, layout);
+  if (x0 === null) return null;
+  if (m0 === m1) return x0;
+
+  const x1 = integerKeyCenterX(m1, layout);
+  if (x1 === null) return x0;
+
+  const frac = clamped - m0;
+  return x0 * (1 - frac) + x1 * frac;
+}
+
+function computeWhiteKeyWidth(containerWidth, isLandscape) {
+  const safeW = containerWidth > 0 ? containerWidth : isLandscape ? 804 : 350;
+  return safeW / (isLandscape ? 21 : 14);
+}
+
+function parseRgb(hex) {
+  if (typeof hex !== 'string') return [52, 168, 83];
+  const s = hex.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) {
+    return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
+  }
+  return [52, 168, 83];
+}
+
+function mixRgb(rgb, target, t) {
+  return rgb.map((c, i) => Math.round(c * (1 - t) + target[i] * t));
+}
+
+function rgbToHex([r, g, b]) {
+  return '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('');
+}
+
+function shadeHex(hex, amount) {
+  const rgb = parseRgb(hex);
+  const target = amount >= 0 ? [255, 255, 255] : [0, 0, 0];
+  return rgbToHex(mixRgb(rgb, target, Math.min(1, Math.abs(amount))));
+}
+
+function isLightHex(hex) {
+  const [r, g, b] = parseRgb(hex);
+  return (r * 299 + g * 587 + b * 114) / 1000 > 155;
+}
+
+function bottomRoundedRectPath(x, y, w, h, r) {
+  const safeR = Math.max(0, Math.min(r, w / 2, h / 2));
+  if (safeR <= 0.1) {
+    return `M${x},${y} H${x + w} V${y + h} H${x} Z`;
+  }
+  return [
+    `M${x},${y}`,
+    `H${x + w}`,
+    `V${y + h - safeR}`,
+    `Q${x + w},${y + h} ${x + w - safeR},${y + h}`,
+    `H${x + safeR}`,
+    `Q${x},${y + h} ${x},${y + h - safeR}`,
+    'Z',
+  ].join(' ');
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+/** 輕量單音鋼琴觸鍵合成器（編輯頁互動試聽用） */
+class KeySynth {
+  constructor() {
+    this.ctx = null;
+    this.voices = new Map();
+  }
+  _ensure() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+  noteOn(midi) {
+    const ctx = this._ensure();
+    if (!ctx) return;
+    this.noteOff(midi);
+    const freq = 440 * 2 ** ((midi - 69) / 12);
+    const osc = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    osc2.type = 'sine';
+    osc2.frequency.value = freq * 2;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.25;
+    osc2.connect(g2).connect(gain);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.06, now + 0.25);
+    osc.start(now);
+    osc2.start(now);
+    this.voices.set(midi, { osc, osc2, gain });
+  }
+  noteOff(midi) {
+    const v = this.voices.get(midi);
+    if (!v || !this.ctx) return;
+    this.voices.delete(midi);
+    const now = this.ctx.currentTime;
+    try {
+      v.gain.gain.cancelScheduledValues(now);
+      v.gain.gain.setValueAtTime(Math.max(0.001, v.gain.gain.value), now);
+      v.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+      v.osc.stop(now + 0.09);
+      v.osc2.stop(now + 0.09);
+    } catch {}
+  }
+  dispose() {
+    for (const m of [...this.voices.keys()]) this.noteOff(m);
+    if (this.ctx) {
+      this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+  }
+}
+
+/**
+ * 建立對音鋼琴面板元件（含上方收合／調高拉桿、圖例列、捲動條與 88 鍵 SVG）。
+ * @param {HTMLElement} mountEl 掛載容器
+ * @param {{
+ *   needleColor?: string,
+ *   litColor?: string,
+ *   showCLabels?: boolean,
+ *   collapsed?: boolean,
+ *   expandedHeight?: number,
+ *   legendText?: string,
+ *   centerMidi?: number,
+ *   interactiveAudio?: boolean,
+ *   onCollapseChange?: (collapsed: boolean) => void
+ * }} [options]
+ */
+export function createPianoPanel(mountEl, options = {}) {
+  let state = {
+    needleColor: options.needleColor || '#facc15',
+    litColor: options.litColor || '#34a853',
+    showCLabels: options.showCLabels !== undefined ? Boolean(options.showCLabels) : true,
+    collapsed: Boolean(options.collapsed),
+    expandedHeight: options.expandedHeight || 104,
+    legendText: options.legendText || '定位線：音高　亮鍵：最接近的音',
+    centerMidi: options.centerMidi ?? 60,
+    targetMidi: null,
+    sungMidi: null,
+  };
+
+  const interactiveAudio = options.interactiveAudio !== false;
+  const synth = interactiveAudio ? new KeySynth() : null;
+
+  const root = document.createElement('div');
+  root.className = 'piano-wrap';
+
+  const handleBtn = document.createElement('button');
+  handleBtn.type = 'button';
+  handleBtn.className = 'piano-handle';
+  handleBtn.setAttribute('aria-label', state.collapsed ? '展開鋼琴（上下拖曳調整高度）' : '收合鋼琴（上下拖曳調整高度）');
+  const handleBar = document.createElement('span');
+  handleBar.className = 'piano-handle-bar';
+  handleBtn.appendChild(handleBar);
+
+  const panel = document.createElement('div');
+  panel.className = 'piano-panel';
+
+  const topBar = document.createElement('div');
+  topBar.className = 'piano-topbar';
+  const legendSpan = document.createElement('span');
+  legendSpan.className = 'piano-legend';
+  legendSpan.textContent = state.legendText;
+  const scrollTrack = document.createElement('div');
+  scrollTrack.className = 'piano-scrollbar';
+  scrollTrack.setAttribute('role', 'scrollbar');
+  scrollTrack.setAttribute('aria-label', '鋼琴鍵盤水平捲動條');
+  const scrollThumb = document.createElement('div');
+  scrollThumb.className = 'piano-scrollbar-thumb';
+  scrollTrack.appendChild(scrollThumb);
+  topBar.append(legendSpan, scrollTrack);
+
+  const viewport = document.createElement('div');
+  viewport.className = 'piano-viewport';
+  viewport.setAttribute('role', 'group');
+  viewport.setAttribute('aria-label', '對音鋼琴');
+
+  panel.append(topBar, viewport);
+  root.append(handleBtn, panel);
+  mountEl.innerHTML = '';
+  mountEl.appendChild(root);
+
+  let containerWidth = 350;
+  let scrollLeft = 0;
+  let hasInitScroll = false;
+  let scrollAnimRaf = 0;
+  let currentLayout = null;
+  let keyNodes = new Map();
+  let needleGroup = null;
+  let needleNodes = null;
+  let activeTargetMidi = null;
+  let pressedMidis = new Set();
+  const activePointers = new Map();
+
+  function getMaxScroll() {
+    if (!currentLayout) return 0;
+    return Math.max(0, currentLayout.totalWidth - containerWidth);
+  }
+
+  function applyScrollTransform() {
+    const maxS = getMaxScroll();
+    scrollLeft = Math.max(0, Math.min(maxS, scrollLeft));
+    const svg = viewport.firstElementChild;
+    if (svg) {
+      svg.style.transform = `translate3d(${-scrollLeft}px, 0, 0)`;
+    }
+    if (currentLayout && !state.collapsed) {
+      const trackW = scrollTrack.clientWidth || 84;
+      const ratio = currentLayout.totalWidth > 0 ? Math.min(1, containerWidth / currentLayout.totalWidth) : 1;
+      const thumbW = Math.max(18, ratio * trackW);
+      const scrollable = Math.max(1, trackW - thumbW);
+      const thumbLeft = maxS > 0 ? (scrollLeft / maxS) * scrollable : 0;
+      scrollThumb.style.width = `${thumbW}px`;
+      scrollThumb.style.transform = `translate3d(${thumbLeft}px, 0, 0)`;
+    }
+  }
+
+  function findKeyCenter(midi) {
+    if (!currentLayout) return null;
+    const wk = currentLayout.whites.find((w) => w.midi === midi);
+    if (wk) return wk.x + wk.w / 2;
+    const bk = currentLayout.blacks.find((b) => b.midi === midi);
+    return bk ? bk.x + bk.w / 2 : null;
+  }
+
+  function smoothScrollTo(target) {
+    if (scrollAnimRaf) cancelAnimationFrame(scrollAnimRaf);
+    const maxS = getMaxScroll();
+    const clampedTarget = Math.max(0, Math.min(maxS, target));
+    const start = scrollLeft;
+    const diff = clampedTarget - start;
+    if (Math.abs(diff) < 1) {
+      scrollLeft = clampedTarget;
+      applyScrollTransform();
+      return;
+    }
+    const tStart = performance.now();
+    const dur = 200;
+    const step = (now) => {
+      const p = Math.min(1, (now - tStart) / dur);
+      const eased = 1 - (1 - p) ** 3;
+      scrollLeft = start + diff * eased;
+      applyScrollTransform();
+      if (p < 1) scrollAnimRaf = requestAnimationFrame(step);
+      else scrollAnimRaf = 0;
+    };
+    scrollAnimRaf = requestAnimationFrame(step);
+  }
+
+  function styleKeyVisual(midi) {
+    const entry = keyNodes.get(midi);
+    if (!entry) return;
+    const isTarget = state.targetMidi === midi;
+    const isPressed = pressedMidis.has(midi);
+    const lit = state.litColor;
+    const litShadow = shadeHex(lit, -0.32);
+    const litDark = shadeHex(lit, -0.2);
+
+    if (entry.type === 'white') {
+      const fill = isTarget && isPressed ? litDark : isTarget ? lit : isPressed ? '#d4d2ca' : '#f2f1ed';
+      const shadow = isTarget && isPressed ? shadeHex(lit, -0.42) : isTarget ? litShadow : '#d6d4cc';
+      entry.body.setAttribute('fill', fill);
+      if (entry.shadow) entry.shadow.setAttribute('fill', shadow);
+      if (entry.label) {
+        entry.label.setAttribute(
+          'fill',
+          isTarget ? (isLightHex(lit) ? '#1d2433' : '#ffffff') : entry.isC4 ? '#1d4ed8' : '#5f6470',
+        );
+      }
+    } else {
+      const bodyFill = isTarget && isPressed ? litDark : isTarget ? lit : isPressed ? '#2b313d' : '#1b1e25';
+      const topFill = isTarget && isPressed ? lit : isTarget ? shadeHex(lit, 0.28) : isPressed ? '#3f4654' : '#363b47';
+      const bevelFill = isTarget ? litShadow : '#0f1117';
+      entry.body.setAttribute('fill', bodyFill);
+      if (entry.top) entry.top.setAttribute('fill', topFill);
+      if (entry.bevel) entry.bevel.setAttribute('fill', bevelFill);
+    }
+  }
+
+  function updateNeedleVisual() {
+    if (!needleGroup || !currentLayout) return;
+    const x = state.sungMidi !== null && state.sungMidi !== undefined ? needleXForMidi(state.sungMidi, currentLayout) : null;
+    if (x === null) {
+      needleGroup.style.display = 'none';
+      return;
+    }
+    needleGroup.style.display = '';
+    const h = currentLayout.whiteLen;
+    needleNodes.outerLine.setAttribute('x1', x);
+    needleNodes.outerLine.setAttribute('x2', x);
+    needleNodes.outerLine.setAttribute('y2', h);
+    needleNodes.innerLine.setAttribute('x1', x);
+    needleNodes.innerLine.setAttribute('x2', x);
+    needleNodes.innerLine.setAttribute('y2', h);
+
+    if (state.collapsed) {
+      needleNodes.outerPoly.style.display = 'none';
+      needleNodes.innerPoly.style.display = 'none';
+    } else {
+      needleNodes.outerPoly.style.display = '';
+      needleNodes.innerPoly.style.display = '';
+      needleNodes.outerPoly.setAttribute('points', `${x - 5},0 ${x + 5},0 ${x},7`);
+      needleNodes.innerPoly.setAttribute('points', `${x - 5},0 ${x + 5},0 ${x},7`);
+    }
+  }
+
+  function rebuildSvg() {
+    const w = panel.clientWidth || containerWidth || 350;
+    containerWidth = w;
+    const isLandscape = window.innerWidth > window.innerHeight && window.innerHeight <= 520;
+    const W = computeWhiteKeyWidth(containerWidth, isLandscape);
+    const collapsed = state.collapsed;
+
+    panel.classList.toggle('is-collapsed', collapsed);
+    topBar.style.display = collapsed ? 'none' : 'flex';
+    handleBtn.setAttribute('aria-label', collapsed ? '展開鋼琴（上下拖曳調整高度）' : '收合鋼琴（上下拖曳調整高度）');
+    handleBar.classList.toggle('is-collapsed', collapsed);
+
+    const keyAreaH = collapsed ? 18 : Math.max(46, state.expandedHeight - 18);
+    viewport.style.height = `${keyAreaH}px`;
+    panel.style.height = collapsed ? '18px' : `${keyAreaH + 18}px`;
+
+    currentLayout = layoutKeyboard({
+      lowMidi: FULL_PIANO_LOW_MIDI,
+      highMidi: FULL_PIANO_HIGH_MIDI,
+      W,
+      preset: 'korg',
+      height: collapsed ? 14 : keyAreaH,
+      fillHeight: true,
+    });
+
+    const svgH = keyAreaH;
+    const svg = svgEl('svg', {
+      class: 'piano-svg',
+      width: currentLayout.totalWidth,
+      height: svgH,
+      viewBox: `0 0 ${currentLayout.totalWidth} ${svgH}`,
+    });
+
+    keyNodes = new Map();
+    const yOffset = collapsed ? 2 : 0;
+    const whiteRadius = collapsed ? 1.5 : 3.5;
+    const blackRadius = collapsed ? 1 : 2.5;
+    const showLabels = !collapsed && state.showCLabels && keyAreaH >= 42;
+
+    const keysGroup = collapsed ? svgEl('g', { transform: `translate(0 ${yOffset})` }) : svg;
+    if (collapsed) svg.appendChild(keysGroup);
+
+    // 1. 白鍵
+    for (const wk of currentLayout.whites) {
+      const g = svgEl('g');
+      const body = svgEl('path', {
+        d: bottomRoundedRectPath(wk.x, 0, wk.w, wk.len, whiteRadius),
+        fill: '#f2f1ed',
+      });
+      g.appendChild(body);
+
+      let shadow = null;
+      if (!collapsed) {
+        const shadowH = Math.max(1.5, wk.len * 0.055);
+        shadow = svgEl('rect', {
+          x: wk.x + 0.5,
+          y: Math.max(0, wk.len - shadowH),
+          width: Math.max(0, wk.w - 1),
+          height: shadowH,
+          rx: whiteRadius * 0.6,
+          fill: '#d6d4cc',
+        });
+        g.appendChild(shadow);
+      }
+
+      let label = null;
+      const isC = ((wk.midi % 12) + 12) % 12 === 0;
+      const isC4 = wk.midi === 60;
+      if (showLabels && isC) {
+        const shadowH = Math.max(1.5, wk.len * 0.055);
+        label = svgEl('text', {
+          x: wk.x + wk.w / 2,
+          y: isC4 ? wk.len - shadowH - 13 : wk.len - shadowH - 5,
+          'text-anchor': 'middle',
+          'font-size': isC4 ? 8 : 9.5,
+          'font-weight': '700',
+          fill: isC4 ? '#1d4ed8' : '#5f6470',
+          'pointer-events': 'none',
+        });
+        if (isC4) {
+          const t1 = svgEl('tspan', { x: wk.x + wk.w / 2, dy: 0 });
+          t1.textContent = 'C4';
+          const t2 = svgEl('tspan', { x: wk.x + wk.w / 2, dy: 9 });
+          t2.textContent = '中央Do';
+          label.append(t1, t2);
+        } else {
+          label.textContent = midiToNoteName(wk.midi);
+        }
+        g.appendChild(label);
+      }
+
+      keysGroup.appendChild(g);
+      keyNodes.set(wk.midi, { type: 'white', body, shadow, label, isC4 });
+      styleKeyVisual(wk.midi);
+    }
+
+    // 2. 黑鍵
+    for (const bk of currentLayout.blacks) {
+      const g = svgEl('g');
+      const body = svgEl('path', {
+        d: bottomRoundedRectPath(bk.x, 0, bk.w, bk.len, blackRadius),
+        fill: '#1b1e25',
+      });
+      g.appendChild(body);
+
+      let top = null;
+      let bevel = null;
+      if (!collapsed) {
+        const hw = bk.w * 0.64;
+        const hx = bk.x + (bk.w - hw) / 2;
+        const hh = bk.len * 0.82;
+        const bh = Math.max(2, bk.len * 0.14);
+        top = svgEl('rect', {
+          x: hx,
+          y: 0,
+          width: hw,
+          height: hh,
+          rx: 1.5,
+          fill: '#363b47',
+        });
+        bevel = svgEl('path', {
+          d: bottomRoundedRectPath(bk.x + 1, Math.max(0, bk.len - bh), Math.max(0, bk.w - 2), bh, blackRadius * 0.7),
+          fill: '#0f1117',
+          opacity: 0.75,
+        });
+        g.append(top, bevel);
+      }
+
+      keysGroup.appendChild(g);
+      keyNodes.set(bk.midi, { type: 'black', body, top, bevel });
+      styleKeyVisual(bk.midi);
+    }
+
+    // 3. 定位線（外圍白邊 + 自訂色）
+    needleGroup = svgEl('g', { 'pointer-events': 'none' });
+    const outerLine = svgEl('line', {
+      x1: 0, y1: 0, x2: 0, y2: svgH,
+      stroke: '#ffffff', 'stroke-width': 5,
+    });
+    const outerPoly = svgEl('polygon', {
+      points: '0,0 0,0 0,0',
+      fill: '#ffffff', stroke: '#ffffff', 'stroke-width': 2, 'stroke-linejoin': 'round',
+    });
+    const innerLine = svgEl('line', {
+      x1: 0, y1: 0, x2: 0, y2: svgH,
+      stroke: state.needleColor, 'stroke-width': 3,
+    });
+    const innerPoly = svgEl('polygon', {
+      points: '0,0 0,0 0,0',
+      fill: state.needleColor,
+    });
+    needleGroup.append(outerLine, outerPoly, innerLine, innerPoly);
+    svg.appendChild(needleGroup);
+    needleNodes = { outerLine, outerPoly, innerLine, innerPoly };
+
+    viewport.innerHTML = '';
+    viewport.appendChild(svg);
+
+    if (!hasInitScroll && containerWidth > 0) {
+      const cx = findKeyCenter(state.centerMidi);
+      if (cx !== null) {
+        hasInitScroll = true;
+        scrollLeft = cx - containerWidth / 2;
+      }
+    }
+    applyScrollTransform();
+    updateNeedleVisual();
+  }
+
+  // 拉桿點擊收合／展開、上下拖曳調整高度
+  let dragState = null;
+  handleBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    handleBtn.setPointerCapture?.(e.pointerId);
+    dragState = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startHeight: state.collapsed ? 18 : state.expandedHeight,
+      moved: false,
+    };
+  });
+  handleBtn.addEventListener('pointermove', (e) => {
+    if (!dragState || dragState.pointerId !== e.pointerId) return;
+    const dy = dragState.startY - e.clientY; // 往上拉變高
+    if (!dragState.moved && Math.abs(dy) > 6) {
+      dragState.moved = true;
+    }
+    if (dragState.moved) {
+      const rawH = dragState.startHeight + dy;
+      if (rawH < 48) {
+        if (!state.collapsed) {
+          state.collapsed = true;
+          options.onCollapseChange?.(true);
+          rebuildSvg();
+        }
+      } else {
+        const nextH = Math.max(64, Math.min(180, Math.round(rawH)));
+        state.collapsed = false;
+        state.expandedHeight = nextH;
+        options.onCollapseChange?.(false);
+        rebuildSvg();
+      }
+    }
+  });
+  const endHandleDrag = (e) => {
+    if (!dragState || dragState.pointerId !== e.pointerId) return;
+    const wasTap = !dragState.moved;
+    dragState = null;
+    if (wasTap) {
+      state.collapsed = !state.collapsed;
+      options.onCollapseChange?.(state.collapsed);
+      rebuildSvg();
+    }
+  };
+  handleBtn.addEventListener('pointerup', endHandleDrag);
+  handleBtn.addEventListener('pointercancel', endHandleDrag);
+
+  // 捲動條拖曳
+  let sbDrag = null;
+  scrollTrack.addEventListener('pointerdown', (e) => {
+    if (state.collapsed) return;
+    e.preventDefault();
+    e.stopPropagation();
+    scrollTrack.setPointerCapture?.(e.pointerId);
+    if (scrollAnimRaf) {
+      cancelAnimationFrame(scrollAnimRaf);
+      scrollAnimRaf = 0;
+    }
+    sbDrag = { pointerId: e.pointerId, startX: e.clientX, startScroll: scrollLeft };
+  });
+  scrollTrack.addEventListener('pointermove', (e) => {
+    if (!sbDrag || sbDrag.pointerId !== e.pointerId) return;
+    const maxS = getMaxScroll();
+    if (maxS <= 0) return;
+    const trackW = scrollTrack.clientWidth || 84;
+    const thumbW = scrollThumb.clientWidth || 20;
+    const scrollable = Math.max(1, trackW - thumbW);
+    const dx = e.clientX - sbDrag.startX;
+    scrollLeft = Math.max(0, Math.min(maxS, sbDrag.startScroll + (dx / scrollable) * maxS));
+    applyScrollTransform();
+  });
+  const endSbDrag = (e) => {
+    if (sbDrag?.pointerId === e.pointerId) sbDrag = null;
+  };
+  scrollTrack.addEventListener('pointerup', endSbDrag);
+  scrollTrack.addEventListener('pointercancel', endSbDrag);
+
+  // 琴鍵觸控彈奏試聽
+  function midiAtPointer(e) {
+    if (!currentLayout || state.collapsed) return null;
+    const rect = viewport.getBoundingClientRect();
+    const x = e.clientX - rect.left + scrollLeft;
+    const y = e.clientY - rect.top;
+    return keyAt(x, y, currentLayout);
+  }
+  function pressKey(midi) {
+    pressedMidis.add(midi);
+    styleKeyVisual(midi);
+    synth?.noteOn(midi);
+  }
+  function releaseKey(midi) {
+    const stillHeld = [...activePointers.values()].includes(midi);
+    if (!stillHeld) {
+      pressedMidis.delete(midi);
+      styleKeyVisual(midi);
+      synth?.noteOff(midi);
+    }
+  }
+  viewport.addEventListener('pointerdown', (e) => {
+    if (state.collapsed) return;
+    viewport.setPointerCapture?.(e.pointerId);
+    const midi = midiAtPointer(e);
+    if (midi !== null) {
+      activePointers.set(e.pointerId, midi);
+      pressKey(midi);
+    }
+  });
+  viewport.addEventListener('pointermove', (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    const prev = activePointers.get(e.pointerId);
+    const next = midiAtPointer(e);
+    if (prev === next) return;
+    if (next !== null) {
+      activePointers.set(e.pointerId, next);
+      pressKey(next);
+    } else {
+      activePointers.delete(e.pointerId);
+    }
+    releaseKey(prev);
+  });
+  const endKeyPointer = (e) => {
+    const prev = activePointers.get(e.pointerId);
+    if (prev !== undefined) {
+      activePointers.delete(e.pointerId);
+      releaseKey(prev);
+    }
+  };
+  viewport.addEventListener('pointerup', endKeyPointer);
+  viewport.addEventListener('pointercancel', endKeyPointer);
+
+  // 監聽容器寬度變化
+  let ro = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => {
+      const nextW = panel.clientWidth;
+      if (nextW > 0 && Math.abs(nextW - containerWidth) > 2) {
+        rebuildSvg();
+      }
+    });
+    ro.observe(panel);
+  }
+
+  // 初次繪製
+  requestAnimationFrame(() => rebuildSvg());
+  rebuildSvg();
+
+  return {
+    /**
+     * 更新即時音高與亮鍵目標音，並在目標離開中央區時平滑捲動。
+     * @param {{ targetMidi?: number | null, sungMidi?: number | null }} vals
+     */
+    setValues({ targetMidi, sungMidi }) {
+      if (targetMidi !== undefined && targetMidi !== activeTargetMidi) {
+        const prev = activeTargetMidi;
+        state.targetMidi = targetMidi;
+        activeTargetMidi = targetMidi;
+        if (prev !== null) styleKeyVisual(prev);
+        if (targetMidi !== null) styleKeyVisual(targetMidi);
+
+        const focus = targetMidi ?? (sungMidi !== null && sungMidi !== undefined ? Math.round(sungMidi) : null);
+        if (focus !== null && !sbDrag && containerWidth > 0) {
+          const cx = findKeyCenter(focus);
+          if (cx !== null) {
+            const safeL = scrollLeft + containerWidth * 0.2;
+            const safeR = scrollLeft + containerWidth * 0.8;
+            if (cx < safeL || cx > safeR) {
+              smoothScrollTo(cx - containerWidth / 2);
+            }
+          }
+        }
+      }
+      if (sungMidi !== undefined) {
+        state.sungMidi = sungMidi;
+        updateNeedleVisual();
+        if (state.targetMidi === null && sungMidi !== null && !sbDrag && containerWidth > 0) {
+          const cx = findKeyCenter(Math.round(sungMidi));
+          if (cx !== null) {
+            const safeL = scrollLeft + containerWidth * 0.15;
+            const safeR = scrollLeft + containerWidth * 0.85;
+            if (cx < safeL || cx > safeR) {
+              smoothScrollTo(cx - containerWidth / 2);
+            }
+          }
+        }
+      }
+    },
+
+    /** 更新顏色、C 標籤、收合狀態或圖例文字 */
+    setOptions(patch) {
+      let needRebuild = false;
+      if (patch.needleColor && patch.needleColor !== state.needleColor) {
+        state.needleColor = patch.needleColor;
+        needRebuild = true;
+      }
+      if (patch.litColor && patch.litColor !== state.litColor) {
+        state.litColor = patch.litColor;
+        needRebuild = true;
+      }
+      if (patch.showCLabels !== undefined && Boolean(patch.showCLabels) !== state.showCLabels) {
+        state.showCLabels = Boolean(patch.showCLabels);
+        needRebuild = true;
+      }
+      if (patch.collapsed !== undefined && Boolean(patch.collapsed) !== state.collapsed) {
+        state.collapsed = Boolean(patch.collapsed);
+        needRebuild = true;
+      }
+      if (patch.legendText !== undefined) {
+        state.legendText = patch.legendText;
+        legendSpan.textContent = patch.legendText;
+      }
+      if (needRebuild) rebuildSvg();
+    },
+
+    resize() {
+      rebuildSvg();
+    },
+
+    dispose() {
+      if (scrollAnimRaf) cancelAnimationFrame(scrollAnimRaf);
+      if (ro) ro.disconnect();
+      synth?.dispose();
+    },
+  };
+}
+
+/**
+ * 產生設定頁用的單八度靜態預覽 SVG 字串（對應 Settings.dc.html）。
+ * @param {{ needleColor: string, litColor: string, showCLabels: boolean }} opts
+ * @returns {string}
+ */
+export function renderPianoPreviewSvg({ needleColor, litColor, showCLabels }) {
+  const litShadow = shadeHex(litColor, -0.32);
+  const cLabelColor = '#1d4ed8';
+  const cLabel = showCLabels
+    ? `<text x="159" y="68.3" text-anchor="middle" font-size="9.5" font-weight="700" fill="${cLabelColor}" font-family="-apple-system, 'PingFang TC', 'Noto Sans TC', sans-serif">C4</text>`
+    : '';
+  return `<svg width="100%" viewBox="0 0 318 96" role="img" aria-label="顏色預覽：對音鋼琴的定位線與亮鍵" style="display:block">
+<rect x="0" y="0" width="318" height="96" fill="#141820"></rect>
+<text x="8" y="13" fill="#cbd5e1" font-size="11" font-family="-apple-system, 'PingFang TC', 'Noto Sans TC', sans-serif">預覽</text>
+<g transform="translate(0 18)">
+<rect x="0.5" y="0" width="44.4" height="78" rx="3" fill="#f2f1ed"></rect>
+<rect x="1" y="73.3" width="43.4" height="4.7" rx="2" fill="#d6d4cc"></rect>
+<rect x="45.9" y="0" width="44.4" height="78" rx="3" fill="#f2f1ed"></rect>
+<rect x="46.4" y="73.3" width="43.4" height="4.7" rx="2" fill="#d6d4cc"></rect>
+<rect x="91.4" y="0" width="44.4" height="78" rx="3" fill="${litColor}"></rect>
+<rect x="91.9" y="73.3" width="43.4" height="4.7" rx="2" fill="${litShadow}"></rect>
+<rect x="136.8" y="0" width="44.4" height="78" rx="3" fill="#f2f1ed"></rect>
+<rect x="137.3" y="73.3" width="43.4" height="4.7" rx="2" fill="#d6d4cc"></rect>
+${cLabel}
+<rect x="182.2" y="0" width="44.4" height="78" rx="3" fill="#f2f1ed"></rect>
+<rect x="182.7" y="73.3" width="43.4" height="4.7" rx="2" fill="#d6d4cc"></rect>
+<rect x="227.6" y="0" width="44.4" height="78" rx="3" fill="#f2f1ed"></rect>
+<rect x="228.1" y="73.3" width="43.4" height="4.7" rx="2" fill="#d6d4cc"></rect>
+<rect x="273.1" y="0" width="44.4" height="78" rx="3" fill="#f2f1ed"></rect>
+<rect x="273.6" y="73.3" width="43.4" height="4.7" rx="2" fill="#d6d4cc"></rect>
+<rect x="31.8" y="0" width="27.3" height="48.4" rx="2" fill="#1b1e25"></rect>
+<rect x="36.7" y="0" width="17.4" height="39.7" rx="1.5" fill="#363b47"></rect>
+<rect x="77.2" y="0" width="27.3" height="48.4" rx="2" fill="#1b1e25"></rect>
+<rect x="82.1" y="0" width="17.4" height="39.7" rx="1.5" fill="#363b47"></rect>
+<rect x="168.1" y="0" width="27.3" height="48.4" rx="2" fill="#1b1e25"></rect>
+<rect x="173" y="0" width="17.4" height="39.7" rx="1.5" fill="#363b47"></rect>
+<rect x="213.5" y="0" width="27.3" height="48.4" rx="2" fill="#1b1e25"></rect>
+<rect x="218.4" y="0" width="17.4" height="39.7" rx="1.5" fill="#363b47"></rect>
+<rect x="304.4" y="0" width="27.3" height="48.4" rx="2" fill="#1b1e25"></rect>
+<rect x="309.3" y="0" width="17.4" height="39.7" rx="1.5" fill="#363b47"></rect>
+<line x1="111.8" y1="0" x2="111.8" y2="78" stroke="#ffffff" stroke-width="5"></line>
+<polygon points="105.8,0 117.8,0 111.8,8" fill="#ffffff"></polygon>
+<line x1="111.8" y1="0" x2="111.8" y2="78" stroke="${needleColor}" stroke-width="3"></line>
+<polygon points="106.8,0 116.8,0 111.8,7" fill="${needleColor}"></polygon>
+</g></svg>`;
+}
