@@ -1,6 +1,6 @@
 /**
  * 「唱歌轉 MIDI」單頁應用程式（sing.html）：
- * Hash 路由：#home、#setup、#settings、#range、#range-test、#calibrate、#record、#edit/<id>、#export/<id>。
+ * Hash 路由：#home、#takes、#setup、#settings、#range、#range-test、#calibrate、#record、#edit/<id>、#export/<id>。
  */
 import {
   DEFAULT_SETTINGS,
@@ -11,6 +11,14 @@ import {
   updateSettings,
 } from './src/singSettings.js';
 import * as singLibrary from './src/singLibrary.js';
+import {
+  filterTakes,
+  formatBytes,
+  homeSlice,
+  keyLabel,
+  sortTakes,
+  totalBytes,
+} from './src/takeListModel.js';
 import { buildExport, buildExportFileBase } from './src/singExport.js';
 import { parseHash, formatHash } from './src/ui/router.js';
 import { createTapTempo } from './src/ui/tapTempo.js';
@@ -96,6 +104,7 @@ const SVG_ICONS = {
   retryArrow: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1d2433" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.5-5.8"></path><polyline points="4 4 4 9 9 9"></polyline></svg>`,
   pauseBars: `<svg width="32" height="32" viewBox="0 0 24 24" fill="#d93838" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1.2"></rect><rect x="14" y="4" width="5" height="16" rx="1.2"></rect></svg>`,
   micWhite: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line></svg>`,
+  more: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg>`,
 };
 
 function esc(str) {
@@ -178,6 +187,514 @@ function showBusyOverlay(title, subText = '請稍候，正在產生音符與波�
   return () => overlay.remove();
 }
 
+const activeOverlayClosers = new Set();
+
+function closeAllOverlays() {
+  for (const close of Array.from(activeOverlayClosers)) {
+    close();
+  }
+}
+
+function showToast(message, ms = 2000) {
+  const existing = document.querySelector('.sing-toast');
+  if (existing) existing.remove();
+  const el = document.createElement('div');
+  el.className = 'sing-toast';
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
+  el.textContent = message;
+  document.body.appendChild(el);
+  const timer = setTimeout(() => {
+    el.remove();
+    activeOverlayClosers.delete(close);
+  }, ms);
+  function close() {
+    clearTimeout(timer);
+    el.remove();
+    activeOverlayClosers.delete(close);
+  }
+  activeOverlayClosers.add(close);
+  return close;
+}
+
+function openOverlayDialog({ kind = 'modal', html, onMount }) {
+  const backdrop = document.createElement('div');
+  backdrop.className = kind === 'sheet' ? 'sing-sheet-backdrop' : 'sing-modal-backdrop';
+  backdrop.innerHTML = html;
+  document.body.appendChild(backdrop);
+
+  function close() {
+    document.removeEventListener('keydown', onKeyDown);
+    backdrop.remove();
+    activeOverlayClosers.delete(close);
+  }
+
+  function onKeyDown(ev) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      close();
+    }
+  }
+
+  backdrop.addEventListener('click', (ev) => {
+    if (ev.target === backdrop) close();
+  });
+  document.addEventListener('keydown', onKeyDown);
+  activeOverlayClosers.add(close);
+
+  if (typeof onMount === 'function') {
+    onMount(backdrop, close);
+  }
+  return close;
+}
+
+function openConfirmDeleteModal({ title = '', count = 1, onConfirm }) {
+  const heading = count > 1 ? `刪除 ${count} 筆錄音？` : `刪除『${title}』？`;
+  return openOverlayDialog({
+    kind: 'modal',
+    html: `<div class="sing-modal" role="dialog" aria-modal="true" aria-labelledby="del-modal-title">
+      <h2 id="del-modal-title" class="sing-modal-title">${esc(heading)}</h2>
+      <p class="sing-modal-body">錄音和 MIDI 會一起刪掉，無法復原。</p>
+      <div class="sing-modal-actions">
+        <button type="button" class="sing-modal-btn" data-action="cancel">取消</button>
+        <button type="button" class="sing-modal-btn is-danger" data-action="confirm">刪除</button>
+      </div>
+    </div>`,
+    onMount(backdrop, close) {
+      backdrop.querySelector('[data-action="cancel"]').addEventListener('click', close);
+      const confirmBtn = backdrop.querySelector('[data-action="confirm"]');
+      confirmBtn.addEventListener('click', async () => {
+        confirmBtn.disabled = true;
+        close();
+        await onConfirm();
+      });
+    },
+  });
+}
+
+function openRenameModal({ title = '', onSave }) {
+  return openOverlayDialog({
+    kind: 'modal',
+    html: `<div class="sing-modal" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title">
+      <h2 id="rename-modal-title" class="sing-modal-title">重新命名</h2>
+      <input type="text" id="rename-modal-input" class="sing-modal-input" value="${esc(title)}" aria-label="錄音名稱">
+      <div class="sing-modal-actions">
+        <button type="button" class="sing-modal-btn" data-action="cancel">取消</button>
+        <button type="button" class="sing-modal-btn is-primary" data-action="save">儲存</button>
+      </div>
+    </div>`,
+    onMount(backdrop, close) {
+      const input = backdrop.querySelector('#rename-modal-input');
+      const saveBtn = backdrop.querySelector('[data-action="save"]');
+      const syncDisabled = () => {
+        saveBtn.disabled = !input.value.trim();
+      };
+      syncDisabled();
+      input.addEventListener('input', syncDisabled);
+      input.focus();
+      input.select();
+
+      async function submit() {
+        const nextTitle = input.value.trim();
+        if (!nextTitle) return;
+        saveBtn.disabled = true;
+        close();
+        await onSave(nextTitle);
+      }
+
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void submit();
+        }
+      });
+      backdrop.querySelector('[data-action="cancel"]').addEventListener('click', close);
+      saveBtn.addEventListener('click', () => void submit());
+    },
+  });
+}
+
+function openTakeActionSheet(take, { onRename, onDuplicate, onExport, onDelete }) {
+  return openOverlayDialog({
+    kind: 'sheet',
+    html: `<div class="sing-sheet" role="dialog" aria-modal="true" aria-label="${esc(take.title)} 操作選單">
+      <div class="sing-sheet-title">${esc(take.title)}</div>
+      <div class="sing-sheet-group">
+        <button type="button" class="sing-sheet-btn" data-action="rename">重新命名</button>
+        <button type="button" class="sing-sheet-btn" data-action="duplicate">複製一份</button>
+        <button type="button" class="sing-sheet-btn" data-action="export">匯出</button>
+        <button type="button" class="sing-sheet-btn is-danger" data-action="delete">刪除</button>
+      </div>
+      <button type="button" class="sing-sheet-btn sing-sheet-cancel" data-action="cancel">取消</button>
+    </div>`,
+    onMount(backdrop, close) {
+      backdrop.querySelector('[data-action="rename"]').addEventListener('click', () => {
+        close();
+        onRename();
+      });
+      backdrop.querySelector('[data-action="duplicate"]').addEventListener('click', () => {
+        close();
+        onDuplicate();
+      });
+      backdrop.querySelector('[data-action="export"]').addEventListener('click', () => {
+        close();
+        onExport();
+      });
+      backdrop.querySelector('[data-action="delete"]').addEventListener('click', () => {
+        close();
+        onDelete();
+      });
+      backdrop.querySelector('[data-action="cancel"]').addEventListener('click', close);
+    },
+  });
+}
+
+/**
+ * 建立錄音列表控制器（首頁「最近的錄音」與 #takes 共用）：
+ * 支援左滑刪除、⋯ 選單（改名、複製、匯出、刪除）、以及管理模式批次刪除。
+ */
+function createTakesListController({
+  pageEl,
+  listEl,
+  manageBtn,
+  emptyText = '還沒有錄音，按上方「開始」試試看',
+  footerRow = null,
+  onReload,
+}) {
+  let manageMode = false;
+  const selectedIds = new Set();
+  let currentTakes = [];
+  let openSwipeWrap = null;
+  let manageBarEl = null;
+
+  function closeOpenSwipe() {
+    if (openSwipeWrap) {
+      openSwipeWrap.classList.remove('is-swiped');
+      const row = openSwipeWrap.querySelector('.take-row');
+      if (row) row.style.transform = '';
+      openSwipeWrap = null;
+    }
+  }
+
+  function onDocPointerDown(ev) {
+    if (!openSwipeWrap) return;
+    if (!openSwipeWrap.contains(ev.target)) {
+      closeOpenSwipe();
+    }
+  }
+  document.addEventListener('pointerdown', onDocPointerDown);
+
+  function syncManageBar() {
+    if (!manageMode) {
+      if (manageBarEl) {
+        manageBarEl.remove();
+        manageBarEl = null;
+      }
+      pageEl?.classList.remove('is-managing');
+      return;
+    }
+    pageEl?.classList.add('is-managing');
+    if (!manageBarEl) {
+      manageBarEl = document.createElement('div');
+      manageBarEl.className = 'manage-bar';
+      manageBarEl.innerHTML = `<button type="button" class="manage-bar-btn" id="manage-select-all-btn">全選</button>
+        <span class="manage-bar-count" id="manage-selected-count">已選 0 筆</span>
+        <button type="button" class="manage-bar-btn is-danger" id="manage-delete-btn" disabled>刪除</button>`;
+      document.body.appendChild(manageBarEl);
+
+      manageBarEl.querySelector('#manage-select-all-btn').addEventListener('click', () => {
+        const allSelected =
+          currentTakes.length > 0 && currentTakes.every((t) => selectedIds.has(t.id));
+        if (allSelected) {
+          selectedIds.clear();
+        } else {
+          for (const t of currentTakes) selectedIds.add(t.id);
+        }
+        render(currentTakes);
+      });
+
+      manageBarEl.querySelector('#manage-delete-btn').addEventListener('click', () => {
+        const ids = Array.from(selectedIds);
+        if (ids.length === 0) return;
+        openConfirmDeleteModal({
+          count: ids.length,
+          onConfirm: async () => {
+            await singLibrary.deleteTakes(ids);
+            manageMode = false;
+            selectedIds.clear();
+            syncManageBar();
+            await onReload();
+          },
+        });
+      });
+    }
+
+    const allSelected =
+      currentTakes.length > 0 && currentTakes.every((t) => selectedIds.has(t.id));
+    manageBarEl.querySelector('#manage-select-all-btn').textContent = allSelected
+      ? '取消全選'
+      : '全選';
+    manageBarEl.querySelector('#manage-selected-count').textContent = `已選 ${selectedIds.size} 筆`;
+    manageBarEl.querySelector('#manage-delete-btn').disabled = selectedIds.size === 0;
+  }
+
+  function setManageMode(next) {
+    manageMode = Boolean(next);
+    if (manageMode) closeOpenSwipe();
+    else selectedIds.clear();
+    if (manageBtn) manageBtn.textContent = manageMode ? '完成' : '管理';
+    render(currentTakes);
+    syncManageBar();
+  }
+
+  if (manageBtn) {
+    manageBtn.addEventListener('click', () => {
+      setManageMode(!manageMode);
+    });
+  }
+
+  function formatTakeMeta(t) {
+    const parts = [
+      fmtDateShort(t.createdAt),
+      fmtDuration(t.durationSec),
+      `${fmtBpm(t.bpm)} BPM`,
+    ];
+    const k = keyLabel(t.key);
+    if (k) parts.push(k);
+    if (Number.isFinite(t.sizeBytes) && t.sizeBytes > 0) {
+      parts.push(formatBytes(t.sizeBytes));
+    }
+    return parts.join(' · ');
+  }
+
+  function bindSwipe(wrap, rowEl, mainLink) {
+    let startX = 0;
+    let startY = 0;
+    let baseX = 0;
+    let lastX = 0;
+    let decided = false;
+    let isHorizontal = false;
+    let moved = false;
+    let suppressClick = false;
+    let pointerId = null;
+
+    rowEl.addEventListener('pointerdown', (ev) => {
+      if (manageMode) return;
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (ev.target.closest('.take-more-btn')) return;
+      if (openSwipeWrap && openSwipeWrap !== wrap) {
+        closeOpenSwipe();
+      }
+      startX = ev.clientX;
+      startY = ev.clientY;
+      baseX = wrap.classList.contains('is-swiped') ? -80 : 0;
+      lastX = baseX;
+      decided = false;
+      isHorizontal = false;
+      moved = false;
+      pointerId = ev.pointerId;
+    });
+
+    rowEl.addEventListener('pointermove', (ev) => {
+      if (pointerId === null || ev.pointerId !== pointerId || manageMode) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!decided) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        decided = true;
+        isHorizontal = Math.abs(dx) > Math.abs(dy);
+        if (!isHorizontal) {
+          pointerId = null;
+          return;
+        }
+        rowEl.classList.add('is-swiping');
+        try {
+          rowEl.setPointerCapture(ev.pointerId);
+        } catch {}
+      }
+      if (!isHorizontal) return;
+      moved = true;
+      lastX = Math.max(-88, Math.min(0, baseX + dx));
+      rowEl.style.transform = `translateX(${lastX}px)`;
+    });
+
+    function finishSwipe(ev) {
+      if (pointerId === null || ev.pointerId !== pointerId) return;
+      pointerId = null;
+      if (!isHorizontal) return;
+      rowEl.classList.remove('is-swiping');
+      rowEl.style.transform = '';
+      if (moved) {
+        suppressClick = true;
+        setTimeout(() => {
+          suppressClick = false;
+        }, 80);
+      }
+      if (lastX <= -72) {
+        wrap.classList.add('is-swiped');
+        openSwipeWrap = wrap;
+      } else {
+        wrap.classList.remove('is-swiped');
+        if (openSwipeWrap === wrap) openSwipeWrap = null;
+      }
+    }
+
+    rowEl.addEventListener('pointerup', finishSwipe);
+    rowEl.addEventListener('pointercancel', finishSwipe);
+
+    mainLink.addEventListener('click', (ev) => {
+      if (suppressClick) {
+        ev.preventDefault();
+        return;
+      }
+      if (manageMode) {
+        ev.preventDefault();
+        const id = mainLink.dataset.id;
+        if (selectedIds.has(id)) selectedIds.delete(id);
+        else selectedIds.add(id);
+        const checkEl = rowEl.querySelector('.take-check');
+        if (checkEl) checkEl.classList.toggle('is-checked', selectedIds.has(id));
+        syncManageBar();
+        return;
+      }
+      if (wrap.classList.contains('is-swiped')) {
+        ev.preventDefault();
+        closeOpenSwipe();
+      }
+    });
+  }
+
+  function render(takes, { totalCount = takes.length } = {}) {
+    currentTakes = takes;
+    openSwipeWrap = null;
+
+    if (manageBtn) {
+      manageBtn.classList.toggle('hidden', totalCount === 0);
+      manageBtn.textContent = manageMode ? '完成' : '管理';
+    }
+
+    // 清除已不存在的選取 ID
+    const validIds = new Set(takes.map((t) => t.id));
+    for (const id of Array.from(selectedIds)) {
+      if (!validIds.has(id)) selectedIds.delete(id);
+    }
+
+    if (!listEl) return;
+    if (takes.length === 0) {
+      listEl.innerHTML = `<div class="takes-empty">${esc(emptyText)}</div>`;
+      syncManageBar();
+      return;
+    }
+
+    listEl.innerHTML = '';
+    for (const t of takes) {
+      const wrap = document.createElement('div');
+      wrap.className = 'take-swipe-wrap';
+      wrap.dataset.takeId = t.id;
+
+      const delAction = document.createElement('button');
+      delAction.type = 'button';
+      delAction.className = 'take-swipe-delete';
+      delAction.textContent = '刪除';
+      delAction.addEventListener('click', () => {
+        closeOpenSwipe();
+        openConfirmDeleteModal({
+          title: t.title,
+          count: 1,
+          onConfirm: async () => {
+            await singLibrary.deleteTake(t.id);
+            await onReload();
+          },
+        });
+      });
+
+      const row = document.createElement('div');
+      row.className = 'take-row';
+
+      if (manageMode) {
+        const check = document.createElement('span');
+        check.className = `take-check${selectedIds.has(t.id) ? ' is-checked' : ''}`;
+        check.setAttribute('aria-hidden', 'true');
+        row.appendChild(check);
+      }
+
+      const main = document.createElement('a');
+      main.href = `#edit/${encodeURIComponent(t.id)}`;
+      main.className = 'take-row-main';
+      main.dataset.id = t.id;
+      main.innerHTML = `<span class="list-title">${esc(t.title)}</span>
+        <span class="list-sub">${esc(formatTakeMeta(t))}</span>`;
+      row.appendChild(main);
+
+      if (!manageMode) {
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'icon-btn take-more-btn';
+        moreBtn.setAttribute('aria-label', `${t.title} 更多操作`);
+        moreBtn.innerHTML = SVG_ICONS.more;
+        moreBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeOpenSwipe();
+          openTakeActionSheet(t, {
+            onRename: () => {
+              openRenameModal({
+                title: t.title,
+                onSave: async (newTitle) => {
+                  await singLibrary.updateTake(t.id, { title: newTitle });
+                  await onReload();
+                },
+              });
+            },
+            onDuplicate: async () => {
+              await singLibrary.duplicateTake(t.id);
+              showToast('已複製', 2000);
+              await onReload();
+            },
+            onExport: () => {
+              navigate('export', t.id);
+            },
+            onDelete: () => {
+              openConfirmDeleteModal({
+                title: t.title,
+                count: 1,
+                onConfirm: async () => {
+                  await singLibrary.deleteTake(t.id);
+                  await onReload();
+                },
+              });
+            },
+          });
+        });
+        row.appendChild(moreBtn);
+      }
+
+      bindSwipe(wrap, row, main);
+      wrap.appendChild(delAction);
+      wrap.appendChild(row);
+      listEl.appendChild(wrap);
+    }
+
+    if (footerRow && !manageMode) {
+      const link = footerRow(takes);
+      if (link) listEl.appendChild(link);
+    }
+
+    syncManageBar();
+  }
+
+  function cleanup() {
+    document.removeEventListener('pointerdown', onDocPointerDown);
+    if (manageBarEl) {
+      manageBarEl.remove();
+      manageBarEl = null;
+    }
+    closeAllOverlays();
+  }
+
+  return { render, setManageMode, cleanup };
+}
+
 function triggerDownload(bytes, mime, filename) {
   const blob = new Blob([bytes], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -251,7 +768,10 @@ async function renderHome(seq) {
     </a>
 
     <div style="display:flex;flex-direction:column;gap:8px">
-      <h3 style="margin:4px 0 0;font-size:14px;color:var(--muted);font-weight:500">最近的錄音</h3>
+      <div class="home-takes-header">
+        <h3 style="margin:0;font-size:14px;color:var(--muted);font-weight:500">最近的錄音</h3>
+        <button type="button" id="home-manage-btn" class="text-btn hidden">管理</button>
+      </div>
       <div id="home-takes-list" class="card-list">
         <div style="padding:16px;font-size:13px;color:var(--muted);text-align:center">載入中…</div>
       </div>
@@ -268,12 +788,40 @@ async function renderHome(seq) {
     }
   }
 
-  // 載入未完成錄音與已完成列表
-  const [unfinished, takes] = await Promise.all([
+  // 載入未完成錄音與已完成列表（補齊舊資料 sizeBytes）
+  const [unfinished, takesInitial] = await Promise.all([
     takeStore.listUnfinished().catch(() => []),
-    singLibrary.listTakes().catch(() => []),
+    singLibrary.backfillSizes().catch(() => singLibrary.listTakes().catch(() => [])),
   ]);
-  if (seq !== renderSeq) return;
+  if (seq !== renderSeq) return null;
+
+  const pageEl = document.getElementById('view-home');
+  const listEl = document.getElementById('home-takes-list');
+  const manageBtn = document.getElementById('home-manage-btn');
+
+  let allTakes = takesInitial;
+  const listCtrl = createTakesListController({
+    pageEl,
+    listEl,
+    manageBtn,
+    emptyText: '還沒有錄音，按上方「開始」試試看',
+    footerRow: () => {
+      const sliced = homeSlice(allTakes, 5);
+      if (!sliced.hasMore) return null;
+      const a = document.createElement('a');
+      a.href = '#takes';
+      a.id = 'home-all-takes-link';
+      a.className = 'list-row home-all-takes-link';
+      a.innerHTML = `<span style="flex:1;font-weight:500;color:var(--accent)">全部錄音（${sliced.total}）</span>${SVG_ICONS.chevronRight}`;
+      return a;
+    },
+    onReload: async () => {
+      allTakes = await singLibrary.listTakes().catch(() => []);
+      if (seq !== renderSeq) return;
+      const sliced = homeSlice(allTakes, 5);
+      listCtrl.render(sliced.items, { totalCount: sliced.total });
+    },
+  });
 
   const unfinishedWrap = document.getElementById('home-unfinished-wrap');
   if (unfinishedWrap) {
@@ -354,26 +902,148 @@ async function renderHome(seq) {
     }
   }
 
-  const listEl = document.getElementById('home-takes-list');
-  if (listEl) {
-    if (takes.length === 0) {
-      listEl.innerHTML = `<div style="padding:16px;font-size:13px;color:var(--muted);text-align:center">還沒有錄音，按上方「開始」試試看</div>`;
-    } else {
-      listEl.innerHTML = '';
-      for (const t of takes) {
-        const a = document.createElement('a');
-        a.href = `#edit/${encodeURIComponent(t.id)}`;
-        a.className = 'list-row';
-        const tsText = t.timeSig ? `${t.timeSig.num}/${t.timeSig.den}` : '4/4';
-        a.innerHTML = `<div class="list-row-main">
-          <span class="list-title">${esc(t.title)}</span>
-          <span class="list-sub">${fmtDateShort(t.createdAt)} · ${fmtBpm(t.bpm)} BPM · ${tsText} · ${fmtDuration(t.durationSec)}</span>
-        </div>
-        <span style="font-size:12px;color:var(--muted);flex-shrink:0">${t.noteCount} 個音</span>`;
-        listEl.appendChild(a);
+  {
+    const sliced = homeSlice(allTakes, 5);
+    listCtrl.render(sliced.items, { totalCount: sliced.total });
+  }
+
+  return () => listCtrl.cleanup();
+}
+
+// ---------- 1b. 全部錄音 (#takes) ----------
+
+const TAKES_SORT_KEY = 'sing:takes:sort';
+
+function loadTakesSort() {
+  try {
+    const v = localStorage.getItem(TAKES_SORT_KEY);
+    if (v === 'newest' || v === 'oldest' || v === 'name' || v === 'length') return v;
+  } catch {}
+  return 'newest';
+}
+
+function saveTakesSort(mode) {
+  try {
+    localStorage.setItem(TAKES_SORT_KEY, mode);
+  } catch {}
+}
+
+async function renderTakes(seq) {
+  let sortMode = loadTakesSort();
+  let query = '';
+
+  appEl.innerHTML = `<div class="page page-takes" id="view-takes" data-view="takes">
+    <div class="topbar">
+      <a href="#home" id="takes-back-btn" class="icon-btn back-btn" aria-label="返回首頁">${SVG_ICONS.back}</a>
+      <h1>全部錄音</h1>
+      <button type="button" id="takes-manage-btn" class="text-btn hidden">管理</button>
+    </div>
+
+    <div class="takes-search-wrap">
+      <input type="search" id="takes-search-input" class="takes-search-input" placeholder="搜尋名稱" aria-label="搜尋名稱">
+    </div>
+
+    <div class="seg-group seg-4" id="takes-sort-group" role="group" aria-label="排序方式">
+      <button type="button" class="seg-btn" data-sort="newest" aria-pressed="${sortMode === 'newest'}">最新</button>
+      <button type="button" class="seg-btn" data-sort="oldest" aria-pressed="${sortMode === 'oldest'}">最舊</button>
+      <button type="button" class="seg-btn" data-sort="name" aria-pressed="${sortMode === 'name'}">名稱</button>
+      <button type="button" class="seg-btn" data-sort="length" aria-pressed="${sortMode === 'length'}">長度</button>
+    </div>
+
+    <div id="takes-list" class="card-list">
+      <div style="padding:16px;font-size:13px;color:var(--muted);text-align:center">載入中…</div>
+    </div>
+
+    <div id="takes-storage-summary" class="takes-storage-summary"></div>
+  </div>`;
+
+  let allTakes = await singLibrary
+    .backfillSizes()
+    .catch(() => singLibrary.listTakes().catch(() => []));
+  if (seq !== renderSeq) return null;
+
+  const pageEl = document.getElementById('view-takes');
+  const listEl = document.getElementById('takes-list');
+  const manageBtn = document.getElementById('takes-manage-btn');
+  const searchInput = document.getElementById('takes-search-input');
+  const sortGroup = document.getElementById('takes-sort-group');
+  const summaryEl = document.getElementById('takes-storage-summary');
+
+  async function refreshStorageSummary() {
+    if (!summaryEl) return;
+    const totalCount = allTakes.length;
+    const usedText = formatBytes(totalBytes(allTakes));
+    let html = `<div>共 ${totalCount} 筆，用了 ${esc(usedText)}</div>`;
+    try {
+      if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+        const est = await navigator.storage.estimate();
+        if (seq !== renderSeq) return;
+        if (Number.isFinite(est?.usage) && Number.isFinite(est?.quota) && est.quota > 0) {
+          const availGb = (Math.max(0, est.quota - est.usage) / 1024 ** 3).toFixed(1);
+          html += `<div class="takes-storage-sub">這個網站在手機上共用了 ${esc(formatBytes(est.usage))}，可用約 ${availGb} GB</div>`;
+        }
+      }
+    } catch {}
+    summaryEl.innerHTML = html;
+  }
+
+  let listCtrl = null;
+  function applyFilterAndSort() {
+    const filtered = filterTakes(allTakes, query);
+    const sorted = sortTakes(filtered, sortMode);
+    if (listCtrl) {
+      const emptyMsg =
+        allTakes.length === 0 ? '還沒有錄音，按上方「開始」試試看' : '找不到符合的錄音';
+      // 動態更新空狀態文案
+      const prevEmpty = listEl.querySelector('.takes-empty');
+      listCtrl.render(sorted, { totalCount: allTakes.length });
+      if (sorted.length === 0) {
+        const emptyEl = listEl.querySelector('.takes-empty');
+        if (emptyEl) emptyEl.textContent = emptyMsg;
+      } else if (prevEmpty) {
+        prevEmpty.remove();
       }
     }
+    void refreshStorageSummary();
   }
+
+  listCtrl = createTakesListController({
+    pageEl,
+    listEl,
+    manageBtn,
+    emptyText: '找不到符合的錄音',
+    onReload: async () => {
+      allTakes = await singLibrary.listTakes().catch(() => []);
+      if (seq !== renderSeq) return;
+      applyFilterAndSort();
+    },
+  });
+
+  if (searchInput) {
+    searchInput.addEventListener('input', () => {
+      query = searchInput.value;
+      applyFilterAndSort();
+    });
+  }
+
+  if (sortGroup) {
+    sortGroup.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-sort]');
+      if (!btn) return;
+      const next = btn.dataset.sort;
+      if (!next || next === sortMode) return;
+      sortMode = next;
+      saveTakesSort(sortMode);
+      for (const b of sortGroup.querySelectorAll('[data-sort]')) {
+        b.setAttribute('aria-pressed', String(b.dataset.sort === sortMode));
+      }
+      applyFilterAndSort();
+    });
+  }
+
+  applyFilterAndSort();
+
+  return () => listCtrl.cleanup();
 }
 
 // ---------- 2. 錄音設定 (#setup) ----------
@@ -2466,7 +3136,8 @@ async function renderEdit(seq, takeId) {
 
   function updateChips() {
     const keyInfo = detectKey(editor.notes) ?? take.key;
-    const keyText = keyInfo?.name ? ` · ${keyInfo.name}` : '';
+    const kName = keyLabel(keyInfo);
+    const keyText = kName ? ` · ${kName}` : '';
     const cents = Math.round((take.tuning || 0) * 100);
     const tuningStr = cents === 0 ? '0¢' : `${cents > 0 ? '+' : '−'}${Math.abs(cents)}¢`;
     chipsEl.innerHTML = `<span class="info-chip">${fmtBpm(bpm)} BPM · ${timeSig.num}/${timeSig.den}${esc(keyText)}</span>
@@ -3066,6 +3737,7 @@ async function renderRoute() {
   const route = parseHash(window.location.hash);
   let cleanup = null;
   if (route.view === 'home') cleanup = await renderHome(seq);
+  else if (route.view === 'takes') cleanup = await renderTakes(seq);
   else if (route.view === 'setup') cleanup = await renderSetup(seq);
   else if (route.view === 'settings') cleanup = renderSettings();
   else if (route.view === 'range') cleanup = renderRange();
