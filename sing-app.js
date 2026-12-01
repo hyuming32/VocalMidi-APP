@@ -2376,15 +2376,21 @@ async function renderRecord(seq) {
 
   const landQuery = window.matchMedia('(orientation: landscape) and (max-height: 500px)');
   // 橫拿改用新鍵名：舊比例是以固定基準 220 存的，套到新算法會讓鍵盤過高蓋住捲簾
-  const getDrawerKey = () => (landQuery.matches ? 'recordLandscape2' : 'recordPortrait2');
+  // 對音鍵盤／好彈鍵盤、直拿／橫拿各自記住拖曳高度
+  const isPlayModeNow = () => (landQuery.matches ? settings.pianoPlayMode.landscape : settings.pianoPlayMode.portrait);
+  const getDrawerKey = () =>
+    landQuery.matches
+      ? (isPlayModeNow() ? 'recordLandscapePlay' : 'recordLandscape2')
+      : (isPlayModeNow() ? 'recordPortraitPlay' : 'recordPortrait2');
   const getDrawerPref = () => settings.pianoDrawer?.[getDrawerKey()] || null;
 
-  const BOTTOM_PX_KEY = 'vocalmidi.recordBottomPx';
-  const clampBottomPx = (v) => Math.max(120, Math.min(200, Math.round(v)));
+  // 直拿底部控制列（音量改成直立放在捲簾右側後，底部只剩門檻／錄音鈕／校正，預設變矮）
+  const BOTTOM_PX_KEY = 'vocalmidi.recordBottomPx2';
+  const clampBottomPx = (v) => Math.max(76, Math.min(200, Math.round(v)));
   const loadBottomPx = () => {
     try {
       const raw = Number(localStorage.getItem(BOTTOM_PX_KEY));
-      return Number.isFinite(raw) && raw > 0 ? clampBottomPx(raw) : 132;
+      return Number.isFinite(raw) && raw > 0 ? clampBottomPx(raw) : 92;
     } catch {
       return 132;
     }
@@ -2454,7 +2460,17 @@ async function renderRecord(seq) {
 
     <div class="rec-middle">
       <div class="pitch-canvas-wrap" id="rec-pitch-wrap">
-        <canvas id="rec-pitch-canvas" class="pitch-canvas" aria-label="即時音高線"></canvas>
+        <div class="rec-pitch-row">
+          <canvas id="rec-pitch-canvas" class="pitch-canvas" aria-label="即時音高線"></canvas>
+          <div class="rec-vmeter portrait-only" aria-hidden="true">
+            <span id="rec-vpeak-led" class="peak-led"></span>
+            <div class="rec-vmeter-track">
+              <div id="rec-vlevel-bar" class="rec-vmeter-fill"></div>
+              <div id="rec-vgate-tick" class="rec-vmeter-gate" title="噪音門檻"></div>
+            </div>
+            <span id="rec-vclip-count" class="rec-vmeter-clip">0</span>
+          </div>
+        </div>
         <span id="rec-pause-badge-top" class="pitch-pause-badge-top hidden"></span>
         <span id="rec-pause-badge-bot" class="pitch-pause-badge-bottom hidden"></span>
       </div>
@@ -2500,6 +2516,10 @@ async function renderRecord(seq) {
   const levelBar = document.getElementById('rec-level-bar');
   const peakLed = document.getElementById('rec-peak-led');
   const clipCountEl = document.getElementById('rec-clip-count');
+  const vLevelBar = document.getElementById('rec-vlevel-bar');
+  const vPeakLed = document.getElementById('rec-vpeak-led');
+  const vClipEl = document.getElementById('rec-vclip-count');
+  const vGateTickEl = document.getElementById('rec-vgate-tick');
   const actionsEl = document.getElementById('rec-actions');
   const recSideEl = document.getElementById('rec-side');
   const bottomGripEl = document.getElementById('rec-bottom-grip');
@@ -2516,6 +2536,7 @@ async function renderRecord(seq) {
     const st = loadSettings();
     const pct = Math.max(2, Math.min(98, ((effectiveGateDb(st) + 48) / 48) * 100));
     gateTickEl.style.left = `${pct.toFixed(1)}%`;
+    if (vGateTickEl) vGateTickEl.style.bottom = `${pct.toFixed(1)}%`;
   }
   function showGate(msg, tone = '') {
     const st = loadSettings();
@@ -2599,19 +2620,25 @@ async function renderRecord(seq) {
   function getPianoHeightConfig() {
     if (landQuery.matches) {
       // 中間（捲簾＋右側錄音區）至少保留 LAND_MIDDLE_MIN；鍵盤預設＝藍條 28＋琴鍵 110＋上緣 3
-      const LAND_MIDDLE_MIN = 164;
+      // 好彈鍵盤：錄音鈕移到頂列，中間只留 64px 的捲簾，鍵盤預設撐滿（約 220px 琴鍵）
+      const play = isPlayModeNow();
+      const LAND_MIDDLE_MIN = play ? 64 : 164;
       const avail = getLandscapeAvailForPitchAndPiano();
       const maxHeight = Math.max(90, avail - LAND_MIDDLE_MIN);
-      const defaultHeight = Math.min(maxHeight, 141);
+      const defaultHeight = play ? maxHeight : Math.min(maxHeight, 141);
       return { base: avail, defaultHeight, maxHeight };
     }
     const avail = getPortraitAvailForPitchAndPiano();
     const maxHeight = Math.max(140, avail - 80);
     // 直拿預設：鍵盤約佔捲簾＋鍵盤的 48%（原本 78% 太高，黑鍵顯得過長）
-    const defaultHeight = Math.min(maxHeight, Math.round(avail * 0.48));
+    // 好彈鍵盤：兩排各約 120px（藍條 34＋上下 6＋中間 10＋兩排 240）
+    const defaultHeight = isPlayModeNow()
+      ? Math.min(maxHeight, 290)
+      : Math.min(maxHeight, Math.round(avail * 0.48));
     return { base: avail, defaultHeight, maxHeight };
   }
 
+  applyPlayModeClass();
   const initDrawer = getDrawerPref();
   const initCfg = getPianoHeightConfig();
   const pianoCtrl = createAccompanimentPiano(document.getElementById('rec-piano-mount'), {
@@ -2628,6 +2655,8 @@ async function renderRecord(seq) {
     playModeLandscape: settings.pianoPlayMode.landscape,
     onPlayModeChange({ isLandscape, playMode }) {
       settings = updateSettings({ pianoPlayMode: { [isLandscape ? 'landscape' : 'portrait']: playMode } });
+      applyPlayModeClass();
+      scheduleReapplyPianoHeight();
     },
     collapsed: initDrawer ? initDrawer.collapsed : false,
     expandedHeight: initDrawer?.ratio ? Math.round(initDrawer.ratio * initCfg.base) : undefined,
@@ -2666,14 +2695,30 @@ async function renderRecord(seq) {
   // 量到的可用高度會偏大（鍵盤太高、白鍵下半段被切掉），所以排好後再量一次
   function reapplyPianoHeight() {
     if (disposed || seq !== renderSeq) return;
+    applyPlayModeClass();
     const pref = getDrawerPref();
     const cfg = getPianoHeightConfig();
     pianoCtrl.setOptions({
       defaultHeight: cfg.defaultHeight,
       maxHeight: cfg.maxHeight,
-      expandedHeight: pref?.ratio ? Math.round(pref.ratio * cfg.base) : undefined,
+      // 沒有存過高度就用預設值（切換好彈／對音鍵盤時不沿用另一種的高度）
+      expandedHeight: pref?.ratio ? Math.round(pref.ratio * cfg.base) : cfg.defaultHeight,
     });
     syncPitchHeight();
+  }
+  // 橫拿好彈鍵盤：錄音鈕、音量條、校正移到頂列（CSS 用 .is-play 切換版面）
+  function applyPlayModeClass() {
+    const viewEl = document.getElementById('view-record');
+    const on = landQuery.matches && settings.pianoPlayMode.landscape;
+    if (viewEl) viewEl.classList.toggle('is-play', on);
+    // 頂列空間不夠：「只響預備拍」收進喇叭按鈕的彈出框，回到一般版面再放回原位
+    const countInLabel = document.querySelector('#view-record .rec-only-countin');
+    const pop = document.getElementById('rec-met-vol-popover');
+    const sub = document.querySelector('#view-record .rec-metro-sub');
+    if (countInLabel && pop && sub) {
+      if (on && countInLabel.parentElement !== pop) pop.appendChild(countInLabel);
+      else if (!on && countInLabel.parentElement !== sub) sub.appendChild(countInLabel);
+    }
   }
   let reapplyTimers = [];
   function scheduleReapplyPianoHeight() {
@@ -3053,6 +3098,10 @@ async function renderRecord(seq) {
       pitchCtrl.reset();
       clipCountEl.textContent = '破音 0';
       clipCountEl.classList.remove('has-clip');
+      if (vClipEl) {
+        vClipEl.textContent = '0';
+        vClipEl.classList.remove('has-clip');
+      }
       recState = 'ready';
       renderStateChrome();
     } finally {
@@ -3187,6 +3236,15 @@ async function renderRecord(seq) {
           if (noiseRun?.active && Number.isFinite(info.rmsDb)) noiseRun.push(info.rmsDb);
           const pct = Math.max(0, Math.min(100, ((info.peakDb + 48) / 48) * 100));
           levelBar.style.width = `${pct.toFixed(0)}%`;
+          if (vLevelBar) {
+            vLevelBar.style.height = `${pct.toFixed(0)}%`;
+            vLevelBar.style.background = info.color === 'red' ? '#e5383b' : info.color === 'yellow' ? '#eab308' : '#34a853';
+          }
+          if (vPeakLed) vPeakLed.className = `peak-led${info.color !== 'idle' ? ` is-${info.color}` : ''}`;
+          if (vClipEl) {
+            vClipEl.textContent = String(info.clipCount);
+            vClipEl.classList.toggle('has-clip', info.clipCount > 0);
+          }
           levelBar.style.background =
             info.color === 'red'
               ? '#e5383b'

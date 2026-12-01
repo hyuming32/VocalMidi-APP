@@ -99,6 +99,8 @@ export function layoutKeyboard(options = {}) {
     preset = 'korg',
     height,
     fillHeight = false,
+    gapPx: gapPxOpt,
+    blackWidth: blackWidthOpt,
   } = options;
 
   const spec = PIANO_PRESETS[preset] || PIANO_PRESETS.korg;
@@ -119,9 +121,10 @@ export function layoutKeyboard(options = {}) {
       ? Math.max(0, Math.min(rawBlackLen, 0.75 * height))
       : rawBlackLen;
 
-  const gapPx = WHITE_GAP * W;
-  const whiteDrawW = (1 - WHITE_GAP) * W;
-  const blackDrawW = spec.blackWidth * W;
+  // gapPx：白鍵間黑線寬度（px）；blackWidth：黑鍵寬佔白鍵中心距比例（好彈鍵盤 0.62）
+  const gapPx = Number.isFinite(gapPxOpt) ? Math.min(W * 0.2, gapPxOpt) : WHITE_GAP * W;
+  const whiteDrawW = W - gapPx;
+  const blackDrawW = (Number.isFinite(blackWidthOpt) ? blackWidthOpt : spec.blackWidth) * W;
   const blackTopW = spec.blackTopWidth * W;
 
   const whites = [];
@@ -1111,7 +1114,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       myRange: state.myRange,
       octaveShift: state.octaveShift,
       landscapeWhites: customLandscapeWhites,
-      perRowWhites: state.compactStrip && !state.isLandscape && isPlayMode() ? 8 : undefined,
+      perRowWhites: state.compactStrip && !state.isLandscape && isPlayMode() ? 7 : undefined,
     });
   }
 
@@ -1248,6 +1251,9 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       preset: 'korg',
       height: collapsed ? 14 : height,
       fillHeight: true,
+      // 錄音頁伴奏琴：白鍵間留 2px 黑線比較好分辨；好彈鍵盤黑鍵加寬到白鍵的 62%
+      gapPx: !collapsed && state.compactStrip ? 2 : undefined,
+      blackWidth: !collapsed && state.compactStrip && isPlayMode() ? 0.62 : undefined,
     });
     const svgH = collapsed ? 18 : layout.whiteLen;
     const svg = svgEl('svg', {
@@ -1715,7 +1721,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     if (isCompactPort) {
       const availW = Math.max(220, containerWidth - 8);
       W = availW / spec.perRowWhites;
-      const availRowsH = Math.max(96, totalH - 34 - 6 - 3);
+      const availRowsH = Math.max(96, totalH - 34 - 6 - 10); // 兩排中間留 10px，避免誤按
       rowH = Math.max(46, Math.floor(availRowsH / 2));
     } else {
       const availW = Math.max(220, containerWidth - 20);
