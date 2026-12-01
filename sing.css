@@ -42,10 +42,35 @@ body {
   line-height: 1.5;
   overflow-x: hidden;
   min-height: 100dvh;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  touch-action: manipulation;
 }
 
 body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* 停用雙擊縮放、長按選字與系統彈出選單（零權重以免覆寫元件的 touch-action: none） */
+:where(button, a, [role="button"], label, canvas, svg) {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* 輸入框與診斷紀錄維持可選取與可複製 */
+input,
+textarea,
+select,
+[contenteditable="true"],
+pre {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
 
 a {

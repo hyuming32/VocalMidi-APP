@@ -1,4 +1,5 @@
 // 手機實測版介面：選歌 → 解碼 → 交給 worker 處理 → 顯示結果與實測報告。
+import './src/ui/noZoom.js';
 import { MODEL_RATE } from './src/separate.js';
 import { isIsoMedia, extractAac } from './src/mp4audio.js';
 import { newJobId, saveJob, putData, getData, latestJob, deleteJob, deleteOtherJobs } from './src/jobstore.js';

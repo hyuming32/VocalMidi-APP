@@ -1,5 +1,5 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-1c67c31';
+const VERSION = '0.1.0-nozoom1';
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
@@ -15,7 +15,7 @@ const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.j
   'src/range/notes.js', 'src/range/vocalRange.js', 'src/range/rangeMeasure.js', 'src/range/accompanimentRange.js',
   'src/ui/piano.js', 'src/ui/additivePiano.js', 'src/ui/peakMonitor.js', 'src/ui/pianoDrawer.js',
   'src/ui/rangeChart.js', 'src/ui/metronomeIcon.js', 'src/ui/pitchCanvas.js', 'src/ui/singPianoRoll.js',
-  'src/ui/router.js', 'src/ui/tapTempo.js',
+  'src/ui/router.js', 'src/ui/tapTempo.js', 'src/ui/noZoom.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {

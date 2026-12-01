@@ -1,6 +1,11 @@
 :root { --bg:#f5f6fa; --card:#fff; --ink:#1d2433; --muted:#667085; --accent:#2f6fed; --note:#3b82f6; --curve:#f59e0b; }
 @media (prefers-color-scheme: dark) { :root { --bg:#111522; --card:#1b2132; --ink:#e7eaf2; --muted:#98a2b3; --accent:#5b8cff; } }
 * { box-sizing: border-box; }
+html, body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; touch-action: manipulation; }
+/* 停用雙擊縮放與長按選字（零權重以免覆寫 #roll 的 touch-action: none） */
+:where(button, a, [role="button"], label, canvas, svg) { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* 輸入框與診斷紀錄維持可選取與可複製 */
+input, textarea, select, [contenteditable="true"], pre { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 body { margin:0; font:16px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; background:var(--bg); color:var(--ink);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 header, main, footer { max-width: 720px; margin: 0 auto; padding: 0 16px; }
