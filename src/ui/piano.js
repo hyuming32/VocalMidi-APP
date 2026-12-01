@@ -40,7 +40,7 @@ export const PIANO_PRESETS = Object.freeze({
     aspectRatio: 3.1,
     blackWidth: 0.50,
     blackTopWidth: 0.43,
-    blackLengthRatio: 0.62,
+    blackLengthRatio: 0.60, // 黑鍵約佔白鍵可見長度 60%
   },
   tablet: {
     aspectRatio: 4.6,

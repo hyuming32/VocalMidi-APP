@@ -2376,7 +2376,7 @@ async function renderRecord(seq) {
 
   const landQuery = window.matchMedia('(orientation: landscape) and (max-height: 500px)');
   // 橫拿改用新鍵名：舊比例是以固定基準 220 存的，套到新算法會讓鍵盤過高蓋住捲簾
-  const getDrawerKey = () => (landQuery.matches ? 'recordLandscape2' : 'recordPortrait');
+  const getDrawerKey = () => (landQuery.matches ? 'recordLandscape2' : 'recordPortrait2');
   const getDrawerPref = () => settings.pianoDrawer?.[getDrawerKey()] || null;
 
   const BOTTOM_PX_KEY = 'vocalmidi.recordBottomPx';
@@ -2603,7 +2603,8 @@ async function renderRecord(seq) {
     }
     const avail = getPortraitAvailForPitchAndPiano();
     const maxHeight = Math.max(140, avail - 80);
-    const defaultHeight = Math.min(maxHeight, Math.round(avail * 0.78));
+    // 直拿預設：鍵盤約佔捲簾＋鍵盤的 48%（原本 78% 太高，黑鍵顯得過長）
+    const defaultHeight = Math.min(maxHeight, Math.round(avail * 0.48));
     return { base: avail, defaultHeight, maxHeight };
   }
 
