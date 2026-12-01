@@ -87,13 +87,15 @@ export function resolveBaseVoiceTarget({ rangeName = '完整 C2–C6', myRange =
  * @param {{
  *   rangeName?: string,
  *   myRange?: { low: number, high: number, raw?: [number, number] } | null,
- *   octaveShift?: number
+ *   octaveShift?: number,
+ *   landscapeWhites?: number
  * }} [opts]
  */
 export function computeAccompanimentRange({
   rangeName = '完整 C2–C6',
   myRange = null,
   octaveShift = 0,
+  landscapeWhites: customLandscapeWhites = undefined,
 } = {}) {
   const { targetLow, targetHigh, baseStartWhite, baseStartLabel } = resolveBaseVoiceTarget({
     rangeName,
@@ -103,7 +105,11 @@ export function computeAccompanimentRange({
   const endWhite = snapUpToWhite(Math.max(baseStartWhite, targetHigh));
   const neededWhites = Math.max(1, countWhiteKeys(baseStartWhite, endWhite));
   const perRowWhites = Math.max(8, Math.ceil(neededWhites / 2));
-  const landscapeWhites = Math.max(21, neededWhites);
+  // 若外部指定橫拿白鍵數（例如錄音頁依螢幕寬度計算），則優先採用；否則維持既有最小值 21 鍵
+  const landscapeWhites =
+    Number.isFinite(customLandscapeWhites) && customLandscapeWhites > 0
+      ? Math.round(customLandscapeWhites)
+      : Math.max(21, neededWhites);
 
   const shift = Math.round(octaveShift || 0);
   const shiftSemis = shift * 12;
