@@ -2851,17 +2851,21 @@ async function renderRecord(seq) {
       const avail = getLandscapeAvailForPitchAndPiano();
       let maxHeight = Math.max(90, avail - LAND_MIDDLE_MIN);
       let defaultHeight;
-      if (tall) {
-        if (play) {
-          const estW = document.getElementById('rec-piano-mount')?.clientWidth || window.innerWidth || 1024;
-          const wEst = estW / Math.max(8, Math.round(estW / 65));
-          maxHeight = Math.max(90, Math.min(maxHeight, 44 + 3 + Math.round(4.8 * wEst)));
-          defaultHeight = maxHeight;
-        } else {
-          defaultHeight = Math.min(maxHeight, 28 + 3 + 180);
-        }
+      if (!play) {
+        // 對音鍵盤（橫拿）：最高鎖定白鍵寬 4.8 倍，預設即最高，只能往下拉或收合
+        const estW = Math.max(200, document.getElementById('rec-piano-mount')?.clientWidth || window.innerWidth || 1024);
+        const maxWhites = tall ? 30 : 21;
+        const whites = Math.max(14, Math.min(maxWhites, Math.round(estW / (tall ? 52 : 44))));
+        const wEst = estW / whites;
+        maxHeight = Math.max(90, Math.min(maxHeight, 28 + 3 + Math.round(4.8 * wEst)));
+        defaultHeight = maxHeight;
+      } else if (tall) {
+        const estW = document.getElementById('rec-piano-mount')?.clientWidth || window.innerWidth || 1024;
+        const wEst = estW / Math.max(8, Math.round(estW / 65));
+        maxHeight = Math.max(90, Math.min(maxHeight, 44 + 3 + Math.round(4.8 * wEst)));
+        defaultHeight = maxHeight;
       } else {
-        defaultHeight = play ? maxHeight : Math.min(maxHeight, 141);
+        defaultHeight = maxHeight;
       }
       return { base: avail, defaultHeight, maxHeight };
     }
