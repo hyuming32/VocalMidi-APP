@@ -21,8 +21,59 @@ export function createPitchCanvas(canvas, options = {}) {
   let timeSig = options.timeSig || { num: 4, den: 4 };
   const points = []; // { t: songSec, midi: number | null }
   let centerMidi = 60; // C4
-  const pitchSpan = 14;
+  // 音域：雙指上下捏合縮放（7～36 個半音），會記住；雙擊回到預設 14
+  const SPAN_KEY = 'vocalmidi.recPitchSpan';
+  const DEFAULT_SPAN = 14;
+  const clampSpan = (v) => Math.max(7, Math.min(36, v));
+  let pitchSpan = DEFAULT_SPAN;
+  try {
+    const saved = Number(localStorage.getItem(SPAN_KEY));
+    if (Number.isFinite(saved) && saved > 0) pitchSpan = clampSpan(saved);
+  } catch { /* ignore */ }
+  const saveSpan = () => {
+    try { localStorage.setItem(SPAN_KEY, String(Math.round(pitchSpan * 10) / 10)); } catch { /* ignore */ }
+  };
   let lastSung = null; // { midi, cents, name } | null
+
+  const pointers = new Map();
+  let lastPinchDy = 0;
+  let lastTapMs = 0;
+  canvas.style.touchAction = 'none';
+  canvas.addEventListener('pointerdown', (e) => {
+    pointers.set(e.pointerId, e.clientY);
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      lastPinchDy = Math.abs(a - b);
+    } else if (pointers.size === 1) {
+      const now = performance.now();
+      if (now - lastTapMs < 300) {
+        pitchSpan = DEFAULT_SPAN;
+        saveSpan();
+      }
+      lastTapMs = now;
+    }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, e.clientY);
+    if (pointers.size !== 2) return;
+    const [a, b] = [...pointers.values()];
+    const dy = Math.abs(a - b);
+    if (dy > 20 && lastPinchDy > 20) {
+      pitchSpan = clampSpan(pitchSpan * (lastPinchDy / dy));
+    }
+    lastPinchDy = dy;
+  });
+  const endPtr = (e) => {
+    if (pointers.delete(e.pointerId) && pointers.size < 2) saveSpan();
+  };
+  canvas.addEventListener('pointerup', endPtr);
+  canvas.addEventListener('pointercancel', endPtr);
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    pitchSpan = clampSpan(pitchSpan * (1 + e.deltaY * 0.002));
+    saveSpan();
+  }, { passive: false });
 
   function resize() {
     const cssW = Math.max(1, canvas.clientWidth || canvas.parentElement?.clientWidth || 350);
@@ -105,8 +156,8 @@ export function createPitchCanvas(canvas, options = {}) {
         g.lineTo(cssW, yBot);
         g.stroke();
       }
-      // 標示白鍵中 C, E, A（避免太擠）
-      if (pc === 0 || pc === 4 || pc === 9) {
+      // 標示白鍵中 C, E, A（避免太擠）；音域拉很大、格子太細時只標 C
+      if (pc === 0 || (rowH >= 10 && (pc === 4 || pc === 9))) {
         const cy = yOf(p);
         if (cy > topPad + 8 && cy < cssH - 4) {
           g.fillStyle = '#94a3b8';

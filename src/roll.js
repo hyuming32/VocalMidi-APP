@@ -15,7 +15,8 @@ function fmtSec(s) {
 }
 
 export class PianoRoll {
-  constructor(canvas, { editor, curve, duration, onChange, onPlayheadChange } = {}) {
+  constructor(canvas, options = {}) {
+    const { editor, curve, duration, onChange, onPlayheadChange } = options;
     this.canvas = canvas;
     this.editor = editor;
     this.curve = curve || { midi: [], frameSeconds: 0.01 };
@@ -34,6 +35,10 @@ export class PianoRoll {
     this.viewStart = 0;
 
     this.pitchSpan = 24;
+    // 音域縮放：pitchZoom 開啟時雙指上下捏合縮放音高範圍（左右捏合仍縮放時間）
+    this.pitchZoom = Boolean(options.pitchZoom);
+    this.minPitchSpan = options.minPitchSpan ?? 6;
+    this.maxPitchSpan = options.maxPitchSpan ?? 48;
     this.pitchBottom = this._initialPitchBottom();
 
     this._pointers = new Map();
@@ -59,7 +64,14 @@ export class PianoRoll {
   _clampView() {
     this.viewSpan = clamp(this.viewSpan, this.minSpan, this.maxSpan);
     this.viewStart = clamp(this.viewStart, 0, Math.max(0, this.duration - this.viewSpan));
+    this.pitchSpan = clamp(this.pitchSpan, this.minPitchSpan, this.maxPitchSpan);
     this.pitchBottom = clamp(this.pitchBottom, 0, 127 - this.pitchSpan);
+  }
+
+  /** 點音符時的音高容許範圍：至少 0.75 半音，格子很細時至少上下各 10px，手指才點得到 */
+  _pitchTol() {
+    const h = Math.max(1, this.canvas.getBoundingClientRect().height);
+    return Math.max(0.75, (10 / h) * this.pitchSpan);
   }
 
   setPlayhead(t, { autoScroll = false } = {}) {
@@ -129,8 +141,9 @@ export class PianoRoll {
 
   _handleTap(clientX, clientY) {
     const { time, pitch } = this._clientToTimePitch(clientX, clientY);
-    let idx = this.editor.noteAt(time, pitch, 0.75);
-    if (idx === null) idx = this._nearestNoteWithTimeTol(time, pitch, 0.75, 12);
+    const tol = this._pitchTol();
+    let idx = this.editor.noteAt(time, pitch, tol);
+    if (idx === null) idx = this._nearestNoteWithTimeTol(time, pitch, tol, 12);
     if (idx !== null) {
       if (this.multiSelect) {
         if (this.selected.has(idx)) this.selected.delete(idx);
@@ -167,6 +180,7 @@ export class PianoRoll {
           mode: 'pinch',
           moved: true,
           lastDx: Math.abs(a.x - b.x),
+          lastDy: Math.abs(a.y - b.y),
           lastMidX: (a.x + b.x) / 2,
           lastMidY: (a.y + b.y) / 2,
         };
@@ -197,6 +211,7 @@ export class PianoRoll {
       } else if (this._pointers.size === 2) {
         const [a, b] = [...this._pointers.values()];
         const dx = Math.abs(a.x - b.x);
+        const dy = Math.abs(a.y - b.y);
         const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
         const g = this._gesture;
         if (g && g.mode === 'pinch') {
@@ -204,8 +219,17 @@ export class PianoRoll {
           const panX = midX - g.lastMidX, panY = midY - g.lastMidY;
           this.viewStart -= (panX / rect.width) * this.viewSpan;
           this.pitchBottom += (panY / rect.height) * this.pitchSpan;
-          // 水平捏合縮放時間，以雙指中點為錨點
-          if (dx > 20 && g.lastDx > 20) {
+          // 開合變化比較明顯的方向決定縮放時間（左右）或音域（上下）
+          const ratioX = dx > 20 && g.lastDx > 20 ? g.lastDx / dx : 1;
+          const ratioY = this.pitchZoom && dy > 20 && g.lastDy > 20 ? g.lastDy / dy : 1;
+          const zoomPitch = Math.abs(Math.log(ratioY)) > Math.abs(Math.log(ratioX));
+          if (zoomPitch) {
+            const fracY = clamp((midY - rect.top) / rect.height, 0, 1);
+            const anchorPitch = this.pitchBottom + (1 - fracY) * this.pitchSpan;
+            const newPSpan = clamp(this.pitchSpan * ratioY, this.minPitchSpan, this.maxPitchSpan);
+            this.pitchBottom = anchorPitch - (1 - fracY) * newPSpan;
+            this.pitchSpan = newPSpan;
+          } else if (dx > 20 && g.lastDx > 20) {
             const anchorFrac = clamp((midX - rect.left) / rect.width, 0, 1);
             const anchorTime = this.viewStart + anchorFrac * this.viewSpan;
             const newSpan = clamp(this.viewSpan * (g.lastDx / dx), this.minSpan, this.maxSpan);
@@ -215,7 +239,7 @@ export class PianoRoll {
           this._clampView();
           this.scheduleDraw();
         }
-        this._gesture = { mode: 'pinch', moved: true, lastDx: dx, lastMidX: midX, lastMidY: midY };
+        this._gesture = { mode: 'pinch', moved: true, lastDx: dx, lastDy: dy, lastMidX: midX, lastMidY: midY };
       }
     };
 
@@ -310,17 +334,22 @@ export class PianoRoll {
 
     // 音高格線與 C 音標記（格線畫在列邊界 p - 0.5，讓音符落在格內）
     g.font = '11px -apple-system, sans-serif';
+    // 格子夠高才多標 E、G；格子很細時半音格線淡化，只留 C 的線
     for (let p = Math.floor(p0); p <= Math.ceil(p1); p++) {
       const y = yOf(p - 0.5);
-      const isC = ((p % 12) + 12) % 12 === 0;
-      g.strokeStyle = isC ? 'rgba(255,255,255,.26)' : 'rgba(255,255,255,.06)';
-      g.lineWidth = 1;
-      g.beginPath();
-      g.moveTo(0, y);
-      g.lineTo(cssW, y);
-      g.stroke();
-      if (isC && y > 10 && y < cssH - 2) {
-        g.fillStyle = 'rgba(255,255,255,.6)';
+      const pc = ((p % 12) + 12) % 12;
+      const isC = pc === 0;
+      if (isC || rowH >= 5) {
+        g.strokeStyle = isC ? 'rgba(255,255,255,.26)' : `rgba(255,255,255,${rowH >= 9 ? 0.06 : 0.035})`;
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(0, y);
+        g.lineTo(cssW, y);
+        g.stroke();
+      }
+      const showLabel = isC || (rowH >= 13 && (pc === 4 || pc === 7));
+      if (showLabel && y > 10 && y < cssH - 2) {
+        g.fillStyle = isC ? 'rgba(255,255,255,.6)' : 'rgba(255,255,255,.38)';
         g.fillText(pitchName(p), 4, y - 3);
       }
     }

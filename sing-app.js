@@ -3633,6 +3633,19 @@ async function renderEdit(seq, takeId) {
     },
   });
   timeScroll = createTimeScrollbar(document.getElementById('edit-time-scroll'), { roll, bpm, timeSig });
+  // 「音域」鈕：一按回到剛好顯示所有音符的音高範圍（手機也可雙指上下捏合縮放音域）
+  {
+    const tsbRow = document.querySelector('#edit-time-scroll .tsb');
+    if (tsbRow) {
+      const pitchFitBtn = document.createElement('button');
+      pitchFitBtn.type = 'button';
+      pitchFitBtn.className = 'tsb-btn tsb-fit';
+      pitchFitBtn.textContent = '音域';
+      pitchFitBtn.setAttribute('aria-label', '音域顯示全部音符');
+      pitchFitBtn.addEventListener('click', () => roll.fitPitchRange());
+      tsbRow.appendChild(pitchFitBtn);
+    }
+  }
 
   function updateEditButtons() {
     const sel = [...roll.selected].filter((i) => i >= 0 && i < editor.notes.length);

@@ -7,7 +7,7 @@ import { PianoRoll } from '../roll.js';
 
 export class SingPianoRoll extends PianoRoll {
   constructor(canvas, options = {}) {
-    super(canvas, options);
+    super(canvas, { pitchZoom: true, minPitchSpan: 12, maxPitchSpan: 60, ...options });
     this.bpm = options.bpm || 96;
     this.timeSig = options.timeSig || { num: 4, den: 4 };
     this._longPressTimer = null;
@@ -15,6 +15,27 @@ export class SingPianoRoll extends PianoRoll {
     this.onViewChange = options.onViewChange || null;
     this._setupMultiSelectTouch();
     this._setupStudioWheel();
+    this.fitPitchRange();
+  }
+
+  /** 音域剛好容納所有音符（上下各留 2 個半音，最少 1 個八度、最多 4 個八度） */
+  fitPitchRange() {
+    const notes = this.editor.notes;
+    if (!notes.length) {
+      this.pitchSpan = 24;
+      this.pitchBottom = 48;
+    } else {
+      let lo = 127, hi = 0;
+      for (const n of notes) {
+        if (n.pitch < lo) lo = n.pitch;
+        if (n.pitch > hi) hi = n.pitch;
+      }
+      const span = Math.max(12, Math.min(48, hi - lo + 1 + 4));
+      this.pitchSpan = span;
+      this.pitchBottom = (lo + hi) / 2 - span / 2;
+    }
+    this._clampView();
+    this.scheduleDraw();
   }
 
   /**
@@ -32,7 +53,7 @@ export class SingPianoRoll extends PianoRoll {
       const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
       if (x < 32) {
         const mid = this.pitchBottom + this.pitchSpan / 2;
-        this.pitchSpan = clampN(Math.round(this.pitchSpan * (1 + e.deltaY * 0.002)), 6, 48);
+        this.pitchSpan = clampN(Math.round(this.pitchSpan * (1 + e.deltaY * 0.002)), this.minPitchSpan, this.maxPitchSpan);
         this.pitchBottom = mid - this.pitchSpan / 2;
       } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
         const d = e.shiftKey ? e.deltaY : e.deltaX;
@@ -69,8 +90,9 @@ export class SingPianoRoll extends PianoRoll {
       this._longPressTimer = setTimeout(() => {
         if (this._pointers.size === 1 && this._gesture && !this._gesture.moved) {
           const { time, pitch } = this._clientToTimePitch(sx, sy);
-          let idx = this.editor.noteAt(time, pitch, 0.75);
-          if (idx === null) idx = this._nearestNoteWithTimeTol(time, pitch, 0.75, 12);
+          const tol = this._pitchTol();
+          let idx = this.editor.noteAt(time, pitch, tol);
+          if (idx === null) idx = this._nearestNoteWithTimeTol(time, pitch, tol, 12);
           if (idx !== null) {
             this._longPressHandled = true;
             if (this.selected.has(idx)) this.selected.delete(idx);
