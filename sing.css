@@ -1985,6 +1985,33 @@ button:disabled {
   height: 22px;
   min-height: 22px;
 }
+/* 平板橫拿 GarageBand 尺寸好彈鍵盤：控制條加高至 44px，放大八度鈕與燈號 */
+.accom-port-header.is-compact.is-land-strip.is-gb-play {
+  height: 44px;
+  min-height: 44px;
+  padding: 6px 8px 0;
+}
+.accom-port-header.is-compact.is-land-strip.is-gb-play .accom-oct-btn {
+  width: 56px;
+  min-width: 56px;
+  height: 32px;
+  min-height: 32px;
+  font-size: 14px;
+}
+.accom-port-header.is-compact.is-land-strip.is-gb-play .accom-sound-btn,
+.accom-port-header.is-compact.is-land-strip.is-gb-play .accom-mode-btn {
+  width: 44px;
+  min-width: 44px;
+  height: 32px;
+  min-height: 32px;
+}
+.accom-port-header.is-compact.is-land-strip.is-gb-play .accom-sound-led {
+  width: 11px;
+  height: 11px;
+}
+.accom-port-header.is-compact.is-land-strip.is-gb-play .accom-range-text {
+  font-size: 13px;
+}
 .accom-note-readout {
   min-width: 34px;
   text-align: center;

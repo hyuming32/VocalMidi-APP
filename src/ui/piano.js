@@ -111,6 +111,7 @@ export function layoutKeyboard(options = {}) {
     fillHeight = false,
     gapPx: gapPxOpt,
     blackWidth: blackWidthOpt,
+    blackLenPx: blackLenPxOpt,
   } = options;
 
   const spec = PIANO_PRESETS[preset] || PIANO_PRESETS.korg;
@@ -126,8 +127,10 @@ export function layoutKeyboard(options = {}) {
     fillHeight && height !== undefined && Number.isFinite(height)
       ? spec.blackLengthRatio * whiteLen
       : spec.blackLengthRatio * theoreticalWhiteLen;
-  const blackLen =
-    height !== undefined && Number.isFinite(height)
+  // 若有指定 blackLenPx（例如 GarageBand 裁切模式），黑鍵長度直接採用該可見像素值（不超過鍵盤高度）
+  const blackLen = Number.isFinite(blackLenPxOpt)
+    ? Math.max(0, height !== undefined && Number.isFinite(height) ? Math.min(blackLenPxOpt, height) : blackLenPxOpt)
+    : height !== undefined && Number.isFinite(height)
       ? Math.max(0, Math.min(rawBlackLen, 0.75 * height))
       : rawBlackLen;
 
@@ -179,7 +182,7 @@ export function layoutKeyboard(options = {}) {
   };
 }
 
-/** 命中測試：黑鍵優先，否則回傳白鍵 MIDI 編號；enhanced 模式啟用加寬黑鍵與最近中心判定 */
+/** 命中測試：黑鍵優先，否則回傳白鍵 MIDI 編號；enhanced 模式啟用黑鍵倍數（預設 1.25；GB 模式為 1.0 等於繪製範圍）與最近中心判定 */
 export function keyAt(x, y, layout, options = {}) {
   if (
     !Number.isFinite(x) ||
@@ -192,12 +195,14 @@ export function keyAt(x, y, layout, options = {}) {
     return null;
   }
 
-  if (options?.enhanced) {
-    // 橫向精簡模式：黑鍵命中寬度為繪製寬度的 1.25 倍（置中），多重命中時取中心最近者
+  const blackHitScale = Number.isFinite(options?.blackHitScale) ? options.blackHitScale : 1.25;
+  if (options?.enhanced && blackHitScale !== 1) {
+    // 橫向精簡模式：黑鍵命中寬度為繪製寬度的 blackHitScale 倍（置中），多重命中時取中心最近者
     const candidates = [];
     for (const bk of layout.blacks) {
+      if (bk.len <= 0) continue;
       const cx = bk.x + bk.w / 2;
-      const halfW = (bk.w * 1.25) / 2;
+      const halfW = (bk.w * blackHitScale) / 2;
       if (y <= bk.len && x >= cx - halfW && x <= cx + halfW) {
         candidates.push({ midi: bk.midi, dist: Math.abs(x - cx), isBlack: true });
       }
@@ -216,8 +221,9 @@ export function keyAt(x, y, layout, options = {}) {
       return candidates[0].midi;
     }
   } else {
+    // 標準模式或 GB 模式（blackHitScale === 1）：黑鍵命中範圍完全等於繪製矩形，黑鍵下方一律為白鍵
     for (const bk of layout.blacks) {
-      if (y <= bk.len && x >= bk.x && x <= bk.x + bk.w) {
+      if (bk.len > 0 && y <= bk.len && x >= bk.x && x <= bk.x + bk.w) {
         return bk.midi;
       }
     }
@@ -240,22 +246,23 @@ export function keyAt(x, y, layout, options = {}) {
  * 滑動遲滯檢查（僅供橫向精簡模式使用）：
  * 手指必須越過目前按鍵邊界至少 hystX / hystY，才允許切換到 nextMidi，避免邊界抖動。
  */
-function shouldKeepCurrentKey(x, y, curMidi, nextMidi, layout, hystX, hystY) {
+function shouldKeepCurrentKey(x, y, curMidi, nextMidi, layout, hystX, hystY, options = {}) {
   if (curMidi === null || nextMidi === null || curMidi === nextMidi) return true;
+  const blackHitScale = Number.isFinite(options?.blackHitScale) ? options.blackHitScale : 1.25;
   if (isBlackMidi(curMidi)) {
     const bk = layout.blacks.find((b) => b.midi === curMidi);
-    if (!bk) return false;
+    if (!bk || bk.len <= 0) return false;
     const cx = bk.x + bk.w / 2;
-    const halfW = (bk.w * 1.25) / 2;
+    const halfW = (bk.w * blackHitScale) / 2;
     return y <= bk.len + hystY && x >= cx - halfW - hystX && x <= cx + halfW + hystX;
   }
   const wk = layout.whites.find((w) => w.midi === curMidi);
   if (!wk) return false;
   if (isBlackMidi(nextMidi)) {
     const bk = layout.blacks.find((b) => b.midi === nextMidi);
-    if (!bk) return false;
+    if (!bk || bk.len <= 0) return false;
     const cx = bk.x + bk.w / 2;
-    const halfW = (bk.w * 1.25) / 2;
+    const halfW = (bk.w * blackHitScale) / 2;
     // 從白鍵滑入黑鍵時，須深入黑鍵邊界 >= hystX 才切換
     const deepInBlack = x >= cx - halfW + hystX && x <= cx + halfW - hystX && y <= bk.len;
     return !deepInBlack;
@@ -1170,6 +1177,10 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     return state.isLandscape ? state.playModeLandscape : state.playModePortrait;
   }
 
+  function isGbPlayMode() {
+    return state.compactStrip && state.isLandscape && isPlayMode();
+  }
+
   function isWidePortraitSongMode() {
     return (
       !state.compactStrip &&
@@ -1183,7 +1194,8 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     const w = Math.max(200, widthPx);
     const tall = isTallLandscape();
     const maxWhites = tall ? 30 : 21;
-    if (isPlayMode()) return Math.max(10, Math.min(maxWhites, Math.round(w / (tall ? 60 : 54))));
+    // 錄音頁橫拿好彈鍵盤（GB 模式）：固定以約 65px 寬度計算白鍵數，最少 8 鍵
+    if (isPlayMode()) return Math.max(8, Math.round(w / 65));
     return Math.max(14, Math.min(maxWhites, Math.round(w / (tall ? 52 : 44))));
   }
 
@@ -1341,7 +1353,19 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     }
   }
 
-  function buildRowSvg({ lowMidi, highMidi, W, height, collapsed, ariaLabel, enhancedHit = false, maxLabelFont = 10 }) {
+  function buildRowSvg({
+    lowMidi,
+    highMidi,
+    W,
+    height,
+    collapsed,
+    ariaLabel,
+    enhancedHit = false,
+    maxLabelFont = 10,
+    blackWidth,
+    blackLenPx,
+    blackHitScale,
+  }) {
     const layout = layoutKeyboard({
       lowMidi,
       highMidi,
@@ -1349,9 +1373,15 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       preset: 'korg',
       height: collapsed ? 14 : height,
       fillHeight: true,
-      // 錄音頁伴奏琴：白鍵間留 2px 黑線比較好分辨；好彈鍵盤黑鍵加寬到白鍵的 62%
+      // 錄音頁伴奏琴：白鍵間留 2px 黑線比較好分辨；好彈鍵盤黑鍵加寬（GB 模式為 0.57，其餘 0.62）
       gapPx: !collapsed && state.compactStrip ? 2 : undefined,
-      blackWidth: !collapsed && state.compactStrip && isPlayMode() ? 0.62 : undefined,
+      blackWidth:
+        !collapsed && Number.isFinite(blackWidth)
+          ? blackWidth
+          : !collapsed && state.compactStrip && isPlayMode()
+            ? 0.62
+            : undefined,
+      blackLenPx: !collapsed ? blackLenPx : undefined,
     });
     const svgH = collapsed ? 18 : layout.whiteLen;
     const svg = svgEl('svg', {
@@ -1423,6 +1453,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     }
 
     for (const bk of layout.blacks) {
+      if (bk.len <= 0) continue;
       const g = svgEl('g');
       const bodyNode = svgEl('path', {
         d: bottomRoundedRectPath(bk.x, 0, bk.w, bk.len, blackRadius),
@@ -1498,7 +1529,11 @@ export function createAccompanimentPiano(mountEl, options = {}) {
           scaleY,
         };
       };
-      const hitOpts = enhancedHit ? { enhanced: true } : undefined;
+      const hitOpts = enhancedHit
+        ? Number.isFinite(blackHitScale)
+          ? { enhanced: true, blackHitScale }
+          : { enhanced: true }
+        : undefined;
       svg.style.touchAction = 'none';
       svg.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -1519,7 +1554,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
         if (
           enhancedHit &&
           nextMidi !== null &&
-          shouldKeepCurrentKey(x, y, cur.midi, nextMidi, layout, 4 * scaleX, 4 * scaleY)
+          shouldKeepCurrentKey(x, y, cur.midi, nextMidi, layout, 4 * scaleX, 4 * scaleY, hitOpts)
         ) {
           return;
         }
@@ -1760,10 +1795,15 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
     if (state.isLandscape) {
       if (isCompactLand) {
+        const gbPlay = isGbPlayMode();
+        const tall = isTallLandscape();
         body.className = 'accom-body is-landscape is-compact';
 
         const header = document.createElement('div');
-        header.className = 'accom-port-header is-compact is-land-strip';
+        header.className =
+          gbPlay && tall
+            ? 'accom-port-header is-compact is-land-strip is-gb-play'
+            : 'accom-port-header is-compact is-land-strip';
         const grip = document.createElement('span');
         grip.className = 'accom-strip-grip';
         grip.setAttribute('aria-hidden', 'true');
@@ -1790,9 +1830,19 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
         const keysAvailW = Math.max(200, containerWidth);
         const W = keysAvailW / spec.landscapeWhites;
-        const stripH = 28;
+        const stripH = gbPlay && tall ? 44 : 28;
         const bevelTop = 3;
         const keyH = Math.max(44, totalH - stripH - bevelTop);
+        let blackWidthOpt;
+        let blackLenPxOpt;
+        if (gbPlay) {
+          // GarageBand 尺寸：白鍵全長 4.8×W，黑鍵寬 0.57×W、長 0.61×L，視窗底端固定在 cropBottom×L
+          const fullL = 4.8 * W;
+          const cropBottom = tall ? 1.0 : 0.80;
+          const cropTop = Math.max(0, cropBottom * fullL - keyH);
+          blackWidthOpt = 0.57;
+          blackLenPxOpt = Math.max(0, 0.61 * fullL - cropTop);
+        }
         const ctrl = buildRowSvg({
           lowMidi: spec.landscape.lowMidi,
           highMidi: spec.landscape.highMidi,
@@ -1802,6 +1852,9 @@ export function createAccompanimentPiano(mountEl, options = {}) {
           ariaLabel: `鋼琴 ${spec.landscape.label}`,
           enhancedHit: true,
           maxLabelFont: 12,
+          blackWidth: blackWidthOpt,
+          blackLenPx: blackLenPxOpt,
+          blackHitScale: gbPlay ? 1.0 : undefined,
         });
         rowControllers.push(ctrl);
 

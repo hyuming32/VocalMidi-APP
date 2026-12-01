@@ -2843,16 +2843,25 @@ async function renderRecord(seq) {
 
   function getPianoHeightConfig() {
     if (landQuery.matches) {
-      // 中間（捲簾＋右側錄音區）至少保留 LAND_MIDDLE_MIN；鍵盤預設＝藍條 28＋琴鍵＋上緣 3
-      // 手機好彈鍵盤：錄音鈕移到頂列，中間只留 64px 的捲簾，鍵盤預設撐滿；平板（tall）兩模式都保留右側錄音區
+      // 中間（捲簾＋右側錄音區）至少保留 LAND_MIDDLE_MIN；鍵盤預設＝藍條＋琴鍵＋上緣 3
+      // 手機好彈鍵盤：錄音鈕移到頂列，中間保留 168px 捲簾，其餘由鍵盤填滿；平板（tall）保留右側錄音區與 44px 藍條
       const play = isPlayModeNow();
       const tall = isTallLandscape();
-      const LAND_MIDDLE_MIN = !tall && play ? 64 : 164;
+      const LAND_MIDDLE_MIN = !tall && play ? 168 : 164;
       const avail = getLandscapeAvailForPitchAndPiano();
       const maxHeight = Math.max(90, avail - LAND_MIDDLE_MIN);
-      const defaultHeight = tall
-        ? Math.min(maxHeight, 28 + 3 + (play ? 260 : 180))
-        : (play ? maxHeight : Math.min(maxHeight, 141));
+      let defaultHeight;
+      if (tall) {
+        if (play) {
+          const estW = document.getElementById('rec-piano-mount')?.clientWidth || window.innerWidth || 1024;
+          const wEst = estW / Math.max(8, Math.round(estW / 65));
+          defaultHeight = Math.min(maxHeight, 44 + 3 + Math.round(4.8 * wEst));
+        } else {
+          defaultHeight = Math.min(maxHeight, 28 + 3 + 180);
+        }
+      } else {
+        defaultHeight = play ? maxHeight : Math.min(maxHeight, 141);
+      }
       return { base: avail, defaultHeight, maxHeight };
     }
     const avail = getPortraitAvailForPitchAndPiano();
