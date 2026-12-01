@@ -2788,3 +2788,36 @@ button:disabled {
   background: #EEEDFE;
   color: #3C3489;
 }
+
+/* ===== 試唱測音域：音量條與噪音門檻校正卡片 ===== */
+.rt-gate-card {
+  gap: 8px;
+  padding: 12px 14px;
+}
+.rt-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.rt-gate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.rt-gate-card .rec-gate-text {
+  text-align: left;
+  font-size: 12px;
+}
+.rt-quiet-warn {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--danger-ink);
+  text-align: center;
+}
+.rt-quiet-warn.hidden {
+  display: none;
+}

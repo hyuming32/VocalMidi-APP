@@ -1134,11 +1134,13 @@ export async function startMicPreview({ onLevel, onError } = {}) {
  * 開啟「試唱測音域」純音高偵測（全程不播放任何聲音）。
  * @param {{
  *   onFrame: (frame: { t: number, hz: number, db: number }) => void,
- *   onEnded?: () => void
+ *   onLevel?: (rmsDb: number) => void,
+ *   onEnded?: () => void,
+ *   gateDb?: number
  * }} options
- * @returns {Promise<{ stop: () => Promise<void> }>}
+ * @returns {Promise<{ setGateDb: (db: number) => void, stop: () => Promise<void> }>}
  */
-export async function startRangePitchCapture({ onFrame, onEnded } = {}) {
+export async function startRangePitchCapture({ onFrame, onLevel, onEnded, gateDb } = {}) {
   const stream = await openMicStream();
   let ctx;
   try {
@@ -1153,9 +1155,11 @@ export async function startRangePitchCapture({ onFrame, onEnded } = {}) {
   let measureStartMs = null;
   let measureSamples = 0;
   let rateDone = false;
+  let lastLevelMs = 0;
 
+  const initGateDb = Number.isFinite(gateDb) ? gateDb : GATE_DB;
   const worker = new Worker(PITCH_WORKER_URL, { type: 'module' });
-  worker.postMessage({ type: 'init', rate, gateDb: GATE_DB });
+  worker.postMessage({ type: 'init', rate, gateDb: initGateDb });
   worker.onmessage = (ev) => {
     const msg = ev.data;
     if (active && msg?.type === 'frame') {
@@ -1192,6 +1196,10 @@ export async function startRangePitchCapture({ onFrame, onEnded } = {}) {
         }
       }
     }
+    if (onLevel && nowMs - lastLevelMs >= 50) {
+      lastLevelMs = nowMs;
+      onLevel(computeRmsDb(samples));
+    }
     const copy = new Float32Array(samples);
     worker.postMessage({ type: 'audio', samples: copy, frame: data.frame }, [copy.buffer]);
   };
@@ -1207,6 +1215,10 @@ export async function startRangePitchCapture({ onFrame, onEnded } = {}) {
   track?.addEventListener('ended', onTrackEnded);
 
   return {
+    setGateDb(db) {
+      if (!active || !Number.isFinite(db)) return;
+      worker.postMessage({ type: 'gate', gateDb: db });
+    },
     async stop() {
       if (!active) return;
       active = false;

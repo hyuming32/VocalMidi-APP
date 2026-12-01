@@ -378,3 +378,15 @@ export function updateSettings(patch, storage = defaultStorage()) {
   };
   return saveSettings(next, storage);
 }
+
+/** 尚未校正環境噪音前的預設門檻（dB；iPhone 收音較小，避免濾掉人聲） */
+export const UNCALIBRATED_GATE_DB = -60;
+
+/**
+ * 取得目前生效的噪音門檻（dB）：已校正則用設定值，否則回傳未校正寬鬆門檻。
+ * @param {typeof DEFAULT_SETTINGS} [settings]
+ * @returns {number}
+ */
+export function effectiveGateDb(settings = loadSettings()) {
+  return settings?.noiseCalibrated ? settings.noiseGateDb : UNCALIBRATED_GATE_DB;
+}

@@ -7,6 +7,7 @@ import {
   DEFAULT_SETTINGS,
   LIT_SWATCHES,
   NEEDLE_SWATCHES,
+  effectiveGateDb,
   isColorTooClose,
   loadSettings,
   updateSettings,
@@ -1591,6 +1592,13 @@ function renderRangeTest(seq) {
   let captureHandle = null;
   let kbdCtrl = null;
   let disposed = false;
+  let noiseRun = null;
+  let calibrating = false;
+  let gateMsg = '';
+  let gateMsgTone = '';
+  let quietWarn = false;
+  let lastVoicedMs = 0;
+  let belowGateSinceMs = null;
 
   const returnToRecord = (() => {
     try {
@@ -1621,11 +1629,69 @@ function renderRangeTest(seq) {
 
   async function stopCapture() {
     stopGlideTimer();
+    noiseRun?.cancel();
+    noiseRun = null;
+    calibrating = false;
     const h = captureHandle;
     captureHandle = null;
     if (h) {
       await h.stop().catch(() => {});
     }
+  }
+
+  function dbToMeterPct(db) {
+    return Math.max(0, Math.min(100, ((db + 48) / 48) * 100));
+  }
+
+  function gateTickPct(st = loadSettings()) {
+    return Math.max(2, Math.min(98, dbToMeterPct(effectiveGateDb(st))));
+  }
+
+  function gateTextContent(st = loadSettings()) {
+    if (gateMsg) return gateMsg;
+    return `噪音門檻 ${effectiveGateDb(st)} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
+  }
+
+  function updateGateUI() {
+    if (disposed || seq !== renderSeq) return;
+    const st = loadSettings();
+    const textEl = document.getElementById('rt-gate-text');
+    const tickEl = document.getElementById('rt-gate-tick');
+    const gateBtn = document.getElementById('rt-gate-btn');
+    const startBtn = document.getElementById('range-test-start-btn');
+    if (textEl) {
+      textEl.textContent = gateTextContent(st);
+      textEl.className = `rec-gate-text${gateMsgTone ? ` is-${gateMsgTone}` : ''}`;
+    }
+    if (tickEl) tickEl.style.left = `${gateTickPct(st).toFixed(1)}%`;
+    if (gateBtn) gateBtn.disabled = calibrating || micStarting;
+    if (startBtn) startBtn.disabled = calibrating || micStarting;
+  }
+
+  function updateQuietWarnUI() {
+    const warnEl = document.getElementById('rt-quiet-warn');
+    if (warnEl) warnEl.classList.toggle('hidden', !quietWarn);
+  }
+
+  function renderGateCardHtml(includeQuietWarn = false) {
+    const st = loadSettings();
+    const tickLeft = gateTickPct(st).toFixed(1);
+    const textCls = `rec-gate-text${gateMsgTone ? ` is-${gateMsgTone}` : ''}`;
+    const busy = calibrating || micStarting;
+    return `<div class="card rt-gate-card">
+      <div class="rt-meter-row">
+        ${SVG_ICONS.micSm}
+        <div class="meter-track-peak">
+          <div id="rt-level-bar" class="meter-fill"></div>
+          <div id="rt-gate-tick" class="meter-tick-gate" style="left:${tickLeft}%" title="噪音門檻"></div>
+        </div>
+        <span id="rt-peak-led" class="peak-led" role="status" aria-label="音量燈"></span>
+      </div>
+      <div class="rt-gate-row">
+        <span id="rt-gate-text" class="${textCls}">${esc(gateTextContent(st))}</span>
+        <button type="button" id="rt-gate-btn" class="rec-gate-btn" ${busy ? 'disabled' : ''}>校正</button>
+      </div>
+    </div>${includeQuietWarn ? `<p id="rt-quiet-warn" class="rt-quiet-warn${quietWarn ? '' : ' hidden'}" role="status">聲音太小，靠近一點或大聲一點</p>` : ''}`;
   }
 
   function resetDetector(settleMs = 0) {
@@ -1755,9 +1821,57 @@ function renderRangeTest(seq) {
     renderView();
   }
 
+  function handleLevel(rmsDb) {
+    if (disposed || seq !== renderSeq) return;
+    if (noiseRun?.active && Number.isFinite(rmsDb)) noiseRun.push(rmsDb);
+
+    const barEl = document.getElementById('rt-level-bar');
+    const ledEl = document.getElementById('rt-peak-led');
+    const gateDb = effectiveGateDb();
+    const color = !Number.isFinite(rmsDb)
+      ? 'idle'
+      : rmsDb >= -3
+        ? 'red'
+        : rmsDb >= -12
+          ? 'yellow'
+          : rmsDb >= gateDb
+            ? 'green'
+            : 'idle';
+    if (barEl) {
+      const pct = Number.isFinite(rmsDb) ? dbToMeterPct(rmsDb) : 0;
+      barEl.style.width = `${pct.toFixed(0)}%`;
+      barEl.style.background =
+        color === 'red' ? '#e5383b' : color === 'yellow' ? '#eab308' : '#34a853';
+    }
+    if (ledEl) {
+      ledEl.className = `peak-led${color !== 'idle' ? ` is-${color}` : ''}`;
+    }
+
+    if (phase === 'measuring' && !calibrating && Number.isFinite(rmsDb)) {
+      const now = performance.now();
+      if (rmsDb < gateDb) {
+        if (belowGateSinceMs === null) belowGateSinceMs = now;
+        if (now - belowGateSinceMs >= 4000 && now - lastVoicedMs >= 4000 && !quietWarn) {
+          quietWarn = true;
+          updateQuietWarnUI();
+        }
+      } else {
+        belowGateSinceMs = null;
+      }
+    }
+  }
+
   function handleFrame(frame) {
-    if (phase !== 'measuring' || disposed || seq !== renderSeq) return;
+    if (phase !== 'measuring' || calibrating || disposed || seq !== renderSeq) return;
     const hasPitch = frame.hz > 0 && Number.isFinite(frame.hz);
+    if (hasPitch) {
+      lastVoicedMs = performance.now();
+      belowGateSinceMs = null;
+      if (quietWarn) {
+        quietWarn = false;
+        updateQuietWarnUI();
+      }
+    }
     const sungFloat = hasPitch ? hzToMidi(frame.hz, 440) : NaN;
     liveSungMidi = Number.isFinite(sungFloat) ? sungFloat : null;
 
@@ -1868,6 +1982,92 @@ function renderRangeTest(seq) {
     updateLiveUI();
   }
 
+  async function ensureCapture() {
+    if (captureHandle) {
+      captureHandle.setGateDb(effectiveGateDb());
+      return captureHandle;
+    }
+    captureHandle = await startRangePitchCapture({
+      gateDb: effectiveGateDb(),
+      onFrame: handleFrame,
+      onLevel: handleLevel,
+      onEnded() {
+        if (disposed || seq !== renderSeq) return;
+        micError = '麥克風已中斷，請重新開始';
+        void stopCapture();
+        phase = 'intro';
+        renderView();
+      },
+    });
+    if (disposed || seq !== renderSeq) {
+      await stopCapture();
+      return null;
+    }
+    return captureHandle;
+  }
+
+  async function runNoiseCalibration({ firstTime = false } = {}) {
+    if (calibrating || noiseRun?.active) return false;
+    micError = null;
+    calibrating = true;
+    gateMsg = firstTime ? '第一次使用：請保持安靜 2 秒，校正中…' : '請保持安靜 2 秒，校正中…';
+    gateMsgTone = 'busy';
+    updateGateUI();
+
+    try {
+      const handle = await ensureCapture();
+      if (!handle) {
+        calibrating = false;
+        return false;
+      }
+    } catch (err) {
+      calibrating = false;
+      gateMsg = '';
+      gateMsgTone = '';
+      micError =
+        err instanceof MicPermissionError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : '無法啟動麥克風，請稍後再試';
+      await stopCapture();
+      if (phase !== 'intro') phase = 'intro';
+      renderView();
+      throw err;
+    }
+
+    return new Promise((resolve) => {
+      noiseRun = new NoiseCalibrationRun(NOISE_CALIBRATION_MS, NOISE_CALIBRATION_WAIT_MS, (res) => {
+        noiseRun = null;
+        calibrating = false;
+        if (disposed || seq !== renderSeq) {
+          resolve(false);
+          return;
+        }
+        if (res.ok) {
+          updateSettings({ noiseGateDb: res.gateDb, noiseCalibrated: true });
+          captureHandle?.setGateDb(res.gateDb);
+          gateMsg = `噪音門檻已設為 ${res.gateDb} dB`;
+          gateMsgTone = 'ok';
+        } else if (res.reason === 'too-noisy') {
+          gateMsg = '環境太吵，未變更設定';
+          gateMsgTone = 'error';
+        } else {
+          gateMsg = '沒收到聲音，請再試一次';
+          gateMsgTone = 'error';
+        }
+        if (phase === 'measuring') {
+          lastVoicedMs = performance.now();
+          belowGateSinceMs = null;
+          quietWarn = false;
+          updateQuietWarnUI();
+        }
+        updateGateUI();
+        resolve(res.ok);
+      });
+    });
+  }
+
   async function startMeasuring(selectedMethod) {
     method = selectedMethod;
     micError = null;
@@ -1883,26 +2083,26 @@ function renderRangeTest(seq) {
     high = null;
     glideElapsedSec = 0;
     liveSungMidi = null;
+    quietWarn = false;
+    belowGateSinceMs = null;
     hint = method === 'glide' ? '從最低滑到最高，再滑回來' : '唱你最低、還舒服的音，撐 1.5 秒';
     hintTone = 'normal';
     renderView();
 
     try {
-      captureHandle = await startRangePitchCapture({
-        onFrame: handleFrame,
-        onEnded() {
-          if (disposed || seq !== renderSeq) return;
-          micError = '麥克風已中斷，請重新開始';
-          void stopCapture();
-          phase = 'intro';
-          renderView();
-        },
-      });
-      if (disposed || seq !== renderSeq) {
+      if (!loadSettings().noiseCalibrated) {
+        await runNoiseCalibration({ firstTime: true });
+        if (disposed || seq !== renderSeq) return;
+      }
+      const handle = await ensureCapture();
+      if (!handle || disposed || seq !== renderSeq) {
         await stopCapture();
         return;
       }
       micStarting = false;
+      lastVoicedMs = performance.now();
+      belowGateSinceMs = null;
+      quietWarn = false;
       phase = 'measuring';
       renderView();
       if (method === 'glide') startGlideTimer();
@@ -2034,7 +2234,8 @@ function renderRangeTest(seq) {
         <div id="rt-intro-kbd"></div>
         ${micError ? `<div class="notice-banner notice-danger" role="alert">${SVG_ICONS.warnTri}<span>${esc(micError)}</span></div>` : ''}
         <p style="margin:0;font-size:12px;color:var(--muted);text-align:center">測量過程不會播放任何鋼琴或伴奏聲，請直接清唱。</p>
-        <button type="button" id="range-test-start-btn" class="btn-primary" style="margin-top:auto" ${micStarting ? 'disabled' : ''}>
+        ${renderGateCardHtml(false)}
+        <button type="button" id="range-test-start-btn" class="btn-primary" style="margin-top:auto" ${micStarting || calibrating ? 'disabled' : ''}>
           ${micStarting ? '正在開啟麥克風…' : '開始'}
         </button>
       </div>`;
@@ -2048,6 +2249,10 @@ function renderRangeTest(seq) {
           method = btn.dataset.m === 'glide' ? 'glide' : 'twoNotes';
           renderView();
         });
+      });
+
+      document.getElementById('rt-gate-btn')?.addEventListener('click', () => {
+        void runNoiseCalibration().catch(() => {});
       });
 
       document.getElementById('range-test-start-btn').addEventListener('click', () => {
@@ -2122,6 +2327,7 @@ function renderRangeTest(seq) {
       <div style="margin-top:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">
         ${btnRowHtml}
       </div>
+      ${renderGateCardHtml(true)}
     </div>`;
 
     kbdCtrl = createRangeTestKeyboard(document.getElementById('rt-live-kbd'), {
@@ -2130,6 +2336,10 @@ function renderRangeTest(seq) {
       barColor: '#4ca4ff',
     });
     updateLiveUI();
+
+    document.getElementById('rt-gate-btn')?.addEventListener('click', () => {
+      void runNoiseCalibration().catch(() => {});
+    });
 
     document.querySelectorAll('#rt-method-seg .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2544,9 +2754,6 @@ async function renderRecord(seq) {
   const gateTextEl = document.getElementById('rec-gate-text');
   const gateBtnEl = document.getElementById('rec-gate-btn');
   let noiseRun = null;
-  // 還沒校正前先用寬鬆門檻（iPhone 麥克風收音偏小，−45 dB 會把歌聲濾掉）；背景同時自動校正
-  const UNCALIBRATED_GATE_DB = -60;
-  const effectiveGateDb = (st = loadSettings()) => (st.noiseCalibrated ? st.noiseGateDb : UNCALIBRATED_GATE_DB);
   function updateGateTick() {
     if (!gateTickEl) return;
     const st = loadSettings();
