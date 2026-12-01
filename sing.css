@@ -1902,6 +1902,53 @@ button:disabled {
   white-space: nowrap;
   overflow: hidden;
 }
+.accom-port-header.is-wide-song {
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 6px 10px 2px;
+}
+.accom-port-header.is-wide-song .accom-port-title {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+.accom-port-header.is-wide-song .accom-sound-btn {
+  width: 38px;
+  min-width: 38px;
+  height: 28px;
+  min-height: 28px;
+}
+.accom-port-stage.is-wide-song {
+  padding: 4px 0 8px;
+}
+.accom-row-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  height: 24px;
+  min-height: 24px;
+  margin-bottom: 3px;
+}
+.accom-row-bar.is-lower {
+  margin-top: 6px;
+}
+.accom-row-oct-btn {
+  width: 32px;
+  min-width: 32px;
+  height: 22px;
+  min-height: 22px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.accom-row-bar-label {
+  color: #e7eaf2;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
 .accom-body.is-landscape {
   display: flex;
   align-items: center;

@@ -2,7 +2,13 @@
  * 對音鋼琴與伴奏琴元件：移植自 _ref/lite/pianoGeometry.ts、PianoKeyboard.tsx 與 piano.ts。
  * 包含真實鋼琴幾何計算、korg 比例雙排／單排伴奏琴、AdditivePiano 加法合成音色、定位線白邊與比例拖曳拉桿。
  */
-import { computeAccompanimentRange } from '../range/accompanimentRange.js';
+import {
+  computeAccompanimentRange,
+  countWhiteKeys,
+  nextWhiteAfter,
+  nthWhiteFrom,
+  snapUpToWhite,
+} from '../range/accompanimentRange.js';
 import { noteName } from '../range/notes.js';
 import { renderAdditiveNote } from './additivePiano.js';
 import { clampPianoHeight, resolveDrawerPointerEnd } from './pianoDrawer.js';
@@ -1033,6 +1039,56 @@ export function createPianoPanel(mountEl, options = {}) {
  *   onDrawerDragLive?: (info: { collapsed: boolean, height: number }) => void
  * }} [options]
  */
+/** 檢查歌曲音域物件是否有效 */
+function isValidSongRange(songRange) {
+  return Boolean(songRange && Number.isFinite(songRange.low) && Number.isFinite(songRange.high));
+}
+
+/** 計算寬版直向歌曲模式的基準錨點 C（或最低音 A0）與每排白鍵數／是否單排可容納 */
+function computeWideSongAnchor(songRange, availW) {
+  const low = Math.round(songRange.low);
+  const high = Math.max(low, Math.round(songRange.high));
+  const rawBaseC = low - (((low % 12) + 12) % 12);
+  const baseC = Math.max(FULL_PIANO_LOW_MIDI, rawBaseC);
+  const endWhite = snapUpToWhite(Math.max(baseC, high));
+  const neededWhites = Math.max(1, countWhiteKeys(baseC, endWhite));
+  const perRow = Math.max(8, Math.floor(availW / 42));
+  return { baseC, neededWhites, perRow, fits: neededWhites <= perRow };
+}
+
+/** 依基準起點、每排白鍵數與八度偏移計算單排起迄 MIDI 與按鈕可用狀態（夾緊於 A0..C8） */
+function computeWideSongRowSpec(baseStartMidi, perRow, shiftOctaves) {
+  let lowMidi = baseStartMidi + shiftOctaves * 12;
+  while (lowMidi < FULL_PIANO_LOW_MIDI) lowMidi += 12;
+  let highMidi = nthWhiteFrom(lowMidi, perRow - 1);
+  while (highMidi > FULL_PIANO_HIGH_MIDI && lowMidi - 12 >= FULL_PIANO_LOW_MIDI) {
+    lowMidi -= 12;
+    highMidi = nthWhiteFrom(lowMidi, perRow - 1);
+  }
+  return {
+    lowMidi,
+    highMidi,
+    label: `${noteName(lowMidi)}–${noteName(highMidi)}`,
+    canShiftDown: lowMidi - 12 >= FULL_PIANO_LOW_MIDI,
+    canShiftUp: highMidi + 12 <= FULL_PIANO_HIGH_MIDI,
+  };
+}
+
+/** 計算寬版直向歌曲模式的雙排鍵盤規格 */
+function computeWideSongSpec(songRange, availW, lowerShift, upperShift) {
+  const { baseC, perRow, fits } = computeWideSongAnchor(songRange, availW);
+  const lowerBase = baseC;
+  const lowerBaseEnd = nthWhiteFrom(lowerBase, perRow - 1);
+  const upperBase = fits ? lowerBase : nextWhiteAfter(lowerBaseEnd);
+  return {
+    perRow,
+    fits,
+    baseC,
+    lower: computeWideSongRowSpec(lowerBase, perRow, lowerShift),
+    upper: computeWideSongRowSpec(upperBase, perRow, upperShift),
+  };
+}
+
 export function createAccompanimentPiano(mountEl, options = {}) {
   let state = {
     rangeName: options.rangeName || '完整 C2–C6',
@@ -1052,6 +1108,11 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     defaultHeight: options.defaultHeight || (options.isLandscape ? 118 : 264),
     maxHeight: options.maxHeight || (options.isLandscape ? 180 : 380),
     savedHeight: options.expandedHeight ?? null,
+    songRange: isValidSongRange(options.songRange)
+      ? { low: options.songRange.low, high: options.songRange.high }
+      : null,
+    lowerShift: 0,
+    upperShift: 0,
     targetMidi: null,
     sungMidi: null,
   };
@@ -1107,6 +1168,15 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
   function isPlayMode() {
     return state.isLandscape ? state.playModeLandscape : state.playModePortrait;
+  }
+
+  function isWidePortraitSongMode() {
+    return (
+      !state.compactStrip &&
+      !state.isLandscape &&
+      isValidSongRange(state.songRange) &&
+      containerWidth > 600
+    );
   }
 
   function getCompactLandscapeWhites(widthPx) {
@@ -1505,6 +1575,43 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     return { downBtn, upBtn };
   }
 
+  /** 建立寬版直向歌曲模式的單排移八度控制條 */
+  function makeRowOctaveBar(prefix, rowSpec, onShift) {
+    const bar = document.createElement('div');
+    bar.className = 'accom-row-bar';
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'accom-oct-btn accom-row-oct-btn';
+    downBtn.setAttribute('aria-label', `${prefix}往低移一個八度`);
+    downBtn.textContent = '◀';
+    downBtn.disabled = !rowSpec.canShiftDown;
+    downBtn.addEventListener('click', () => {
+      if (!rowSpec.canShiftDown) return;
+      onShift(-1);
+      rebuild();
+    });
+
+    const label = document.createElement('span');
+    label.className = 'accom-row-bar-label';
+    label.textContent = `${prefix} ${rowSpec.label}`;
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'accom-oct-btn accom-row-oct-btn';
+    upBtn.setAttribute('aria-label', `${prefix}往高移一個八度`);
+    upBtn.textContent = '▶';
+    upBtn.disabled = !rowSpec.canShiftUp;
+    upBtn.addEventListener('click', () => {
+      if (!rowSpec.canShiftUp) return;
+      onShift(1);
+      rebuild();
+    });
+
+    bar.append(downBtn, label, upBtn);
+    return bar;
+  }
+
   function makeSoundBtn() {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -1601,15 +1708,28 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     noteReadoutEl = null;
     body.innerHTML = '';
 
-    const spec = getRangeSpec();
     const isCompact = state.compactStrip;
     const isCompactLand = isCompact && state.isLandscape;
     const isCompactPort = isCompact && !state.isLandscape;
+    const isWidePortSong = isWidePortraitSongMode();
+    const wideAvailW = Math.max(220, containerWidth - 20);
+    const wideSpec = isWidePortSong
+      ? computeWideSongSpec(state.songRange, wideAvailW, state.lowerShift, state.upperShift)
+      : null;
+    const spec = isWidePortSong ? null : getRangeSpec();
 
     if (state.collapsed) {
       body.className = isCompact ? 'accom-body is-collapsed is-compact' : 'accom-body is-collapsed';
-      const range = state.isLandscape ? spec.landscape : spec.portrait;
-      const whiteCount = state.isLandscape ? spec.landscapeWhites : spec.perRowWhites * 2;
+      const range = state.isLandscape
+        ? spec.landscape
+        : isWidePortSong
+          ? wideSpec.lower
+          : spec.portrait;
+      const whiteCount = state.isLandscape
+        ? spec.landscapeWhites
+        : isWidePortSong
+          ? wideSpec.perRow
+          : spec.perRowWhites * 2;
       const W = Math.max(8, containerWidth / Math.max(1, whiteCount));
       const ctrl = buildRowSvg({
         lowMidi: range.lowMidi,
@@ -1740,6 +1860,69 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     }
 
     // 直拿雙排
+    if (isWidePortSong) {
+      body.className = 'accom-body is-portrait is-wide-song';
+
+      const header = document.createElement('div');
+      header.className = 'accom-port-header is-wide-song';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'accom-port-title';
+      titleSpan.textContent = '伴奏琴';
+      const soundBtn = makeSoundBtn();
+      header.append(titleSpan, soundBtn);
+
+      const rowsStage = document.createElement('div');
+      rowsStage.className = 'accom-port-stage is-wide-song';
+
+      const W = wideAvailW / wideSpec.perRow;
+      const naturalRowH = 3.1 * W;
+      const availRowsH = Math.max(96, totalH - 42 - 30 - 16);
+      const rowH = Math.max(46, Math.min(naturalRowH, Math.floor(availRowsH / 2)));
+
+      const upperCtrl = buildRowSvg({
+        lowMidi: wideSpec.upper.lowMidi,
+        highMidi: wideSpec.upper.highMidi,
+        W,
+        height: rowH,
+        collapsed: false,
+        ariaLabel: `鋼琴 上排 ${wideSpec.upper.label}`,
+      });
+      const lowerCtrl = buildRowSvg({
+        lowMidi: wideSpec.lower.lowMidi,
+        highMidi: wideSpec.lower.highMidi,
+        W,
+        height: rowH,
+        collapsed: false,
+        ariaLabel: `鋼琴 下排 ${wideSpec.lower.label}`,
+      });
+      rowControllers.push(upperCtrl, lowerCtrl);
+
+      const upperBar = makeRowOctaveBar('上排', wideSpec.upper, (delta) => {
+        state.upperShift += delta;
+      });
+      const upperFrame = document.createElement('div');
+      upperFrame.className = 'accom-kbd-bevel';
+      upperFrame.appendChild(upperCtrl.svg);
+
+      const lowerBar = makeRowOctaveBar('下排', wideSpec.lower, (delta) => {
+        state.lowerShift += delta;
+      });
+      lowerBar.classList.add('is-lower');
+      const lowerFrame = document.createElement('div');
+      lowerFrame.className = 'accom-kbd-bevel';
+      lowerFrame.appendChild(lowerCtrl.svg);
+
+      const innerStack = document.createElement('div');
+      innerStack.className = 'accom-port-stack';
+      innerStack.style.width = `${upperCtrl.layout.totalWidth}px`;
+      innerStack.append(upperBar, upperFrame, lowerBar, lowerFrame);
+
+      rowsStage.appendChild(innerStack);
+      body.append(header, rowsStage);
+      updateAllNeedles();
+      return;
+    }
+
     body.className = isCompactPort ? 'accom-body is-portrait is-compact' : 'accom-body is-portrait';
 
     const header = document.createElement('div');
@@ -1987,6 +2170,30 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
     resize() {
       rebuild();
+    },
+
+    setSongRange(range) {
+      const nextRange = isValidSongRange(range) ? { low: range.low, high: range.high } : null;
+      const prevValid = isValidSongRange(state.songRange);
+      const nextValid = Boolean(nextRange);
+      if (!prevValid && !nextValid) return;
+
+      const availW = Math.max(220, containerWidth - 20);
+      const prevAnchor = prevValid ? computeWideSongAnchor(state.songRange, availW) : null;
+      const nextAnchor = nextValid ? computeWideSongAnchor(nextRange, availW) : null;
+      const changed =
+        prevValid !== nextValid ||
+        prevAnchor.baseC !== nextAnchor.baseC ||
+        prevAnchor.fits !== nextAnchor.fits;
+
+      state.songRange = nextRange;
+      if (changed) {
+        state.lowerShift = 0;
+        state.upperShift = 0;
+        if (!state.compactStrip && !state.isLandscape && containerWidth > 600) {
+          rebuild();
+        }
+      }
     },
 
     showTip(text) {
