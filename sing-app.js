@@ -2,6 +2,7 @@
  * 「唱歌轉 MIDI」單頁應用程式（sing.html）：
  * Hash 路由：#home、#takes、#setup、#settings、#range、#range-test、#calibrate、#record、#edit/<id>、#export/<id>。
  */
+import './version.js';
 import './src/ui/noZoom.js';
 import {
   DEFAULT_SETTINGS,
@@ -41,6 +42,7 @@ import * as takeStore from './src/takeStore.js';
 import { NoteEditor, MIN_LENGTH } from './src/editing.js';
 import { Player } from './src/player.js';
 import { encodeWav } from './src/wav.js';
+import { createZip } from './src/zip.js';
 import { detectKey } from './src/key.js';
 import { RANGES, centsBetween, hzToMidi, noteName } from './src/range/notes.js';
 import {
@@ -80,8 +82,42 @@ window.addEventListener('unhandledrejection', (ev) => {
   pushLog(`未處理拒絕：${ev.reason?.message || String(ev.reason)}`);
 });
 
+const APP_VERSION = self.APP_VERSION || 'dev';
+const APP_BUILD = self.APP_BUILD || '';
+const APP_VERSION_TEXT = `${APP_VERSION}${APP_BUILD ? ` · ${APP_BUILD}` : ''}`;
+
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js').then((reg) => reg.update().catch(() => {})).catch(() => {});
+}
+
+// 問 service worker（離線快取）目前是哪一版；拿不到回 null。
+function getCacheVersion(timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const sw = typeof navigator !== 'undefined' && navigator.serviceWorker;
+    if (!sw || !sw.controller) { resolve(null); return; }
+    const timer = setTimeout(() => { sw.removeEventListener('message', onMsg); resolve(null); }, timeoutMs);
+    function onMsg(e) {
+      if (e.data?.type !== 'version') return;
+      clearTimeout(timer);
+      sw.removeEventListener('message', onMsg);
+      resolve(e.data);
+    }
+    sw.addEventListener('message', onMsg);
+    try { sw.controller.postMessage('version'); } catch { clearTimeout(timer); resolve(null); }
+  });
+}
+
+// 把「版本 x · 日期」填進 el；離線快取版本不同時加上提示與重新載入按鈕。
+async function fillVersionLabel(el) {
+  if (!el) return;
+  el.textContent = `版本 ${APP_VERSION_TEXT}`;
+  const cache = await getCacheVersion();
+  if (!el.isConnected || !cache?.appVersion) return;
+  const same = cache.appVersion === APP_VERSION && (cache.appBuild || '') === APP_BUILD;
+  if (same) return;
+  el.innerHTML = `版本 ${esc(APP_VERSION_TEXT)}<br>離線快取是 ${esc(cache.appVersion)}${cache.appBuild ? ` · ${esc(cache.appBuild)}` : ''}，版本不一致 ` +
+    '<button type="button" class="text-btn" data-reload style="font-size:12px;min-height:32px">重新載入</button>';
+  el.querySelector('[data-reload]')?.addEventListener('click', () => location.reload());
 }
 
 // ---------- 共用小工具 ----------
@@ -719,6 +755,27 @@ function canShareFiles() {
   }
 }
 
+// iPhone／iPad（含 iPadOS 預設的「桌面版網站」UA）：Safari 一次點擊只放行一個下載。
+function isAppleTouchDevice() {
+  if (typeof navigator === 'undefined') return false;
+  if (/iPad|iPhone|iPod/.test(navigator.userAgent)) return true;
+  return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+}
+
+// 下載多個檔：iOS 打包成一個 zip（只會觸發一次下載），桌面則逐一下載。
+function downloadFiles(files, zipBase) {
+  if (!files.length) return;
+  if (files.length === 1) {
+    triggerDownload(files[0].data, files[0].mime, files[0].name);
+    return;
+  }
+  if (isAppleTouchDevice()) {
+    triggerDownload(createZip(files.map((f) => ({ name: f.name, data: f.data }))), 'application/zip', `${zipBase}.zip`);
+    return;
+  }
+  files.forEach((f, i) => setTimeout(() => triggerDownload(f.data, f.mime, f.name), i * 220));
+}
+
 // ---------- 1. 首頁 (#home) ----------
 
 async function renderHome(seq) {
@@ -779,8 +836,9 @@ async function renderHome(seq) {
       </div>
     </div>
 
-    <div style="margin-top:auto;font-size:12px;color:var(--muted);text-align:center">VocalMIDI 0.3 · 唱歌轉 MIDI</div>
+    <div style="margin-top:auto;font-size:12px;color:var(--muted);text-align:center">VocalMIDI · 唱歌轉 MIDI<br><span id="home-version"></span></div>
   </div>`;
+  fillVersionLabel(document.getElementById('home-version'));
 
   {
     const st = loadSettings();
@@ -1427,10 +1485,11 @@ function renderSettings() {
       <button type="button" id="settings-diag-copy" class="btn-outline" style="min-height:44px;font-size:14px">複製診斷紀錄</button>
     </div>
 
-    <p style="margin:auto 0 0;font-size:12px;color:var(--muted);text-align:center">設定只存在這台裝置上</p>
+    <p style="margin:auto 0 0;font-size:12px;color:var(--muted);text-align:center">設定只存在這台裝置上<br><span id="settings-version"></span></p>
   </div>`;
 
   updateColorSection();
+  fillVersionLabel(document.getElementById('settings-version'));
 
   document.getElementById('settings-reset-colors').addEventListener('click', () => {
     settings = updateSettings({
@@ -1449,13 +1508,16 @@ function renderSettings() {
     settings = updateSettings({ collapsePianoInLandscape: e.target.checked });
   });
 
-  document.getElementById('settings-diag-toggle').addEventListener('click', () => {
+  document.getElementById('settings-diag-toggle').addEventListener('click', async () => {
     showDiag = !showDiag;
     const panel = document.getElementById('settings-diag-panel');
     const pre = document.getElementById('settings-diag-pre');
     panel.classList.toggle('hidden', !showDiag);
     if (showDiag && pre) {
+      const cache = await getCacheVersion();
       const payload = {
+        appVersion: APP_VERSION_TEXT,
+        cacheVersion: cache ? `${cache.appVersion || '?'}${cache.appBuild ? ` · ${cache.appBuild}` : ''}` : null,
         userAgent: navigator.userAgent,
         settings,
         lastDiagnostics,
@@ -4248,13 +4310,14 @@ async function renderExport(seq, takeId) {
         檔名
         <input type="text" id="export-filename" value="${esc(customFileBase)}" style="min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--border);font-size:15px;color:var(--ink);background:var(--card)">
       </label>
-      <div style="display:flex;align-items:center;gap:10px;padding-top:4px">
+      <label style="display:flex;align-items:center;gap:10px;min-height:44px;padding-top:4px;cursor:pointer">
         <span style="font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);border-radius:6px;padding:3px 6px;width:36px;text-align:center">MID</span>
-        <span style="display:flex;flex-direction:column;font-size:13px">
+        <span style="display:flex;flex-direction:column;font-size:13px;flex:1">
           <span id="export-mid-name">${esc(customFileBase)}.mid</span>
           <span style="font-size:12px;color:var(--muted)">速度、拍號、調號、旋律軌</span>
         </span>
-      </div>
+        <input type="checkbox" id="export-include-mid" ${prefs.includeMid !== false ? 'checked' : ''} aria-label="匯出 MIDI" style="width:20px;height:20px;accent-color:var(--accent)">
+      </label>
       <label style="display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;${hasAudio ? '' : 'opacity:0.5'}">
         <span style="font-size:12px;font-weight:700;color:var(--ok);background:var(--ok-bg);border-radius:6px;padding:3px 6px;width:36px;text-align:center">WAV</span>
         <span style="display:flex;flex-direction:column;font-size:13px;flex:1">
@@ -4271,6 +4334,7 @@ async function renderExport(seq, takeId) {
       <button type="button" id="export-download-btn" class="${shareSupported ? 'btn-outline' : 'btn-primary'}" style="min-height:52px;font-size:15px;padding:0 10px;white-space:nowrap">${SVG_ICONS.download}下載</button>
       ${shareSupported ? `<button type="button" id="export-share-btn" class="btn-primary" style="min-height:52px;font-size:14px;padding:0 10px;white-space:nowrap">${SVG_ICONS.share}分享（AirDrop…）</button>` : ''}
     </div>
+    <div id="export-dl-hint" style="font-size:12px;color:var(--muted);text-align:center;min-height:16px"></div>
   </div>`;
 
   const strengthInput = document.getElementById('export-strength');
@@ -4348,10 +4412,45 @@ async function renderExport(seq, takeId) {
     persistPrefs();
   });
 
-  document.getElementById('export-include-wav').addEventListener('change', (e) => {
+  const includeMidEl = document.getElementById('export-include-mid');
+  const includeWavEl = document.getElementById('export-include-wav');
+  const dlHintEl = document.getElementById('export-dl-hint');
+  function selectedKinds() {
+    return { mid: includeMidEl.checked, wav: includeWavEl.checked && hasAudio };
+  }
+  function refreshActions() {
+    const sel = selectedKinds();
+    const none = !sel.mid && !sel.wav;
+    ['export-download-btn', 'export-share-btn'].forEach((id) => {
+      const b = document.getElementById(id);
+      if (b) b.disabled = none;
+    });
+    dlHintEl.textContent = none
+      ? '請至少勾選一個檔案'
+      : sel.mid && sel.wav && isAppleTouchDevice()
+        ? '下載會打包成一個 .zip，在「檔案」App 點一下即可解開'
+        : '';
+  }
+  includeMidEl.addEventListener('change', (e) => {
+    prefs.includeMid = e.target.checked;
+    persistPrefs();
+    refreshActions();
+  });
+  includeWavEl.addEventListener('change', (e) => {
     prefs.includeWav = e.target.checked;
     persistPrefs();
+    refreshActions();
   });
+  refreshActions();
+
+  function collectFiles() {
+    const sel = selectedKinds();
+    const out = buildExport(take, { ...prefs, includeWav: sel.wav, fileBase: customFileBase });
+    const files = [];
+    if (sel.mid) files.push({ name: `${out.fileBase}.mid`, mime: 'audio/midi', data: out.midiBytes });
+    if (sel.wav && out.wavBytes) files.push({ name: `${out.fileBase}.wav`, mime: 'audio/wav', data: out.wavBytes });
+    return { files, fileBase: out.fileBase };
+  }
 
   filenameInput.addEventListener('input', () => {
     customFileBase = filenameInput.value.trim() || defaultBase;
@@ -4360,38 +4459,20 @@ async function renderExport(seq, takeId) {
   });
 
   document.getElementById('export-download-btn').addEventListener('click', () => {
-    const out = buildExport(take, {
-      ...prefs,
-      includeWav: prefs.includeWav && hasAudio,
-      fileBase: customFileBase,
-    });
-    triggerDownload(out.midiBytes, 'audio/midi', `${out.fileBase}.mid`);
-    if (out.wavBytes) {
-      setTimeout(() => {
-        triggerDownload(out.wavBytes, 'audio/wav', `${out.fileBase}.wav`);
-      }, 220);
-    }
+    const { files, fileBase } = collectFiles();
+    downloadFiles(files, fileBase);
   });
 
   const shareBtn = document.getElementById('export-share-btn');
   if (shareBtn) {
     shareBtn.addEventListener('click', async () => {
-      const out = buildExport(take, {
-        ...prefs,
-        includeWav: prefs.includeWav && hasAudio,
-        fileBase: customFileBase,
-      });
-      const files = [new File([out.midiBytes], `${out.fileBase}.mid`, { type: 'audio/midi' })];
-      if (out.wavBytes) {
-        files.push(new File([out.wavBytes], `${out.fileBase}.wav`, { type: 'audio/wav' }));
-      }
+      const { files: picked, fileBase } = collectFiles();
+      if (!picked.length) return;
+      const files = picked.map((f) => new File([f.data], f.name, { type: f.mime }));
       try {
         await navigator.share({ files });
       } catch (err) {
-        if (err?.name !== 'AbortError') {
-          triggerDownload(out.midiBytes, 'audio/midi', `${out.fileBase}.mid`);
-          if (out.wavBytes) triggerDownload(out.wavBytes, 'audio/wav', `${out.fileBase}.wav`);
-        }
+        if (err?.name !== 'AbortError') downloadFiles(picked, fileBase);
       }
     });
   }

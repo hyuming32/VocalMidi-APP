@@ -64,6 +64,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     strength: 1,
     velocity: 'level',
     legato: true,
+    includeMid: true,
     includeWav: true,
   },
 });
@@ -288,6 +289,8 @@ export function normalizeSettings(raw) {
         : d.exportPrefs.strength,
       velocity: exp.velocity === 'fixed' ? 'fixed' : 'level',
       legato: typeof exp.legato === 'boolean' ? exp.legato : d.exportPrefs.legato,
+      includeMid:
+        typeof exp.includeMid === 'boolean' ? exp.includeMid : d.exportPrefs.includeMid,
       includeWav:
         typeof exp.includeWav === 'boolean' ? exp.includeWav : d.exportPrefs.includeWav,
     },

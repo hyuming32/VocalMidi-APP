@@ -1,21 +1,22 @@
 // 離線快取＋跨來源隔離標頭（讓 WASM 能用多執行緒；GitHub Pages 無法自訂標頭）。
-const VERSION = '0.1.0-landlock1';
+importScripts('version.js');  // 版本號在 version.js，改那裡就好
+const VERSION = `${self.APP_VERSION}+${self.APP_BUILD}`.replace(/[^0-9A-Za-z.+-]/g, '');
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
-  'sing.html', 'sing.css', 'sing-app.js',
+  'sing.html', 'sing.css', 'sing-app.js', 'version.js',
   'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js',
   'src/midi.js', 'src/wav.js', 'src/mp4audio.js', 'src/jobstore.js', 'src/editing.js', 'src/synth.js',
   'src/roll.js', 'src/player.js',
   'src/key.js', 'src/latency.js', 'src/sing.js', 'src/sing.worker.js',
   'src/metronome.js', 'src/recorder.js', 'src/takeStore.js',
-  'src/singSettings.js', 'src/noiseGate.js', 'src/singLibrary.js', 'src/takeListModel.js', 'src/singExport.js',
+  'src/singSettings.js', 'src/noiseGate.js', 'src/singLibrary.js', 'src/takeListModel.js', 'src/singExport.js', 'src/zip.js',
   'src/mic/capture.worklet.js', 'src/mic/fftLite.js', 'src/mic/pitch.worker.js', 'src/mic/pitchConfig.js',
   'src/mic/pitchTracker.js', 'src/mic/sampleRate.js', 'src/mic/yin.js',
   'src/range/notes.js', 'src/range/vocalRange.js', 'src/range/rangeMeasure.js', 'src/range/accompanimentRange.js',
   'src/ui/piano.js', 'src/ui/additivePiano.js', 'src/ui/peakMonitor.js', 'src/ui/pianoDrawer.js',
   'src/ui/rangeChart.js', 'src/ui/metronomeIcon.js', 'src/ui/pitchCanvas.js', 'src/ui/singPianoRoll.js',
-  'src/ui/router.js', 'src/ui/tapTempo.js', 'src/ui/noZoom.js',
+  'src/ui/router.js', 'src/ui/tapTempo.js', 'src/ui/noZoom.js', 'src/ui/timeScrollbar.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -91,5 +92,7 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data === 'version') event.source.postMessage({ type: 'version', version: VERSION });
+  if (event.data === 'version') {
+    event.source.postMessage({ type: 'version', version: VERSION, appVersion: self.APP_VERSION, appBuild: self.APP_BUILD });
+  }
 });
