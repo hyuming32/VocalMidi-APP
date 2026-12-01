@@ -2375,7 +2375,8 @@ async function renderRecord(seq) {
   let warnedAudibleKey = false;
 
   const landQuery = window.matchMedia('(orientation: landscape) and (max-height: 500px)');
-  const getDrawerKey = () => (landQuery.matches ? 'recordLandscape' : 'recordPortrait');
+  // 橫拿改用新鍵名：舊比例是以固定基準 220 存的，套到新算法會讓鍵盤過高蓋住捲簾
+  const getDrawerKey = () => (landQuery.matches ? 'recordLandscape2' : 'recordPortrait');
   const getDrawerPref = () => settings.pianoDrawer?.[getDrawerKey()] || null;
 
   const BOTTOM_PX_KEY = 'vocalmidi.recordBottomPx';
@@ -2575,9 +2576,27 @@ async function renderRecord(seq) {
     return Math.max(240, viewH - 30 - topbarH - warnH - bottomPx);
   }
 
+  function getLandscapeAvailForPitchAndPiano() {
+    // 用實際位置量：從中間列（捲簾＋錄音區）頂端到錄音頁內容底端，扣掉中間列與鍵盤之間的間距
+    const viewEl = document.getElementById('view-record');
+    const middleEl = document.querySelector('#view-record .rec-middle');
+    if (!viewEl || !middleEl) return 300;
+    const cs = getComputedStyle(viewEl);
+    const padB = parseFloat(cs.paddingBottom) || 0;
+    const gap = parseFloat(cs.rowGap || cs.gap) || 6;
+    const bottom = viewEl.getBoundingClientRect().bottom - padB;
+    const warnH = keyWarnEl && !keyWarnEl.classList.contains('hidden') ? keyWarnEl.offsetHeight + gap : 0;
+    return Math.max(180, Math.floor(bottom - middleEl.getBoundingClientRect().top - gap - warnH));
+  }
+
   function getPianoHeightConfig() {
     if (landQuery.matches) {
-      return { base: 220, defaultHeight: 116, maxHeight: 160 };
+      // 中間（捲簾＋右側錄音區）至少保留 LAND_MIDDLE_MIN；鍵盤預設＝藍條 28＋琴鍵 110＋上緣 3
+      const LAND_MIDDLE_MIN = 164;
+      const avail = getLandscapeAvailForPitchAndPiano();
+      const maxHeight = Math.max(90, avail - LAND_MIDDLE_MIN);
+      const defaultHeight = Math.min(maxHeight, 141);
+      return { base: avail, defaultHeight, maxHeight };
     }
     const avail = getPortraitAvailForPitchAndPiano();
     const maxHeight = Math.max(140, avail - 80);
@@ -2629,6 +2648,21 @@ async function renderRecord(seq) {
   });
 
   syncPitchHeight();
+
+  // 橫拿：首次建立時版面還沒排好，量到的可用高度可能偏大；排好後再套一次上限，確保鍵盤不會蓋住捲簾
+  if (landQuery.matches) {
+    requestAnimationFrame(() => {
+      if (disposed || seq !== renderSeq || !landQuery.matches) return;
+      const pref = getDrawerPref();
+      const cfg = getPianoHeightConfig();
+      pianoCtrl.setOptions({
+        defaultHeight: cfg.defaultHeight,
+        maxHeight: cfg.maxHeight,
+        expandedHeight: pref?.ratio ? Math.round(pref.ratio * cfg.base) : undefined,
+      });
+      syncPitchHeight();
+    });
+  }
 
   // 音高畫布容器大小變動時即時重算解析度
   let pitchRo = null;
