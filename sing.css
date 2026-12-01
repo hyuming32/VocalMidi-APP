@@ -1795,7 +1795,7 @@ button:disabled {
   padding: 2px 4px 4px;
 }
 .accom-chassis-divider {
-  height: 3px;
+  height: 10px; /* 兩排之間至少 10px，避免誤按 */
   background: #0b0e14;
 }
 .accom-port-title {
@@ -1870,6 +1870,7 @@ button:disabled {
 .accom-kbd-bevel {
   border-radius: 6px;
   overflow: hidden;
+  background: #0b0e14; /* 白鍵之間的縫露出黑色＝分隔黑線 */
   border-top: 5px solid #0b0e14;
   box-shadow: 0 2px 0 #0b0e14, 0 3px 6px rgba(0, 0, 0, 0.45);
 }
@@ -2694,3 +2695,70 @@ button:disabled {
   white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 160ms ease; z-index: 30;
 }
 .accom-mode-tip.is-show { opacity: 1; }
+
+/* ===== 錄音頁：直拿音量條改直立（捲簾右側），底部只留門檻／錄音鈕／校正 ===== */
+.rec-pitch-row { flex: 1; min-height: 0; display: flex; gap: 6px; }
+.rec-pitch-row .pitch-canvas { flex: 1; min-width: 0; }
+.rec-vmeter {
+  width: 18px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 2px 0;
+}
+.rec-vmeter .peak-led { width: 12px; height: 12px; }
+.rec-vmeter-track {
+  position: relative; flex: 1; width: 8px; border-radius: 4px; background: #e3e7ef; overflow: hidden;
+}
+.rec-vmeter-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 0%; background: #34a853; border-radius: 4px; }
+.rec-vmeter-gate { position: absolute; left: -2px; right: -2px; height: 2px; background: #334155; transform: translateY(50%); }
+.rec-vmeter-clip { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rec-vmeter-clip.has-clip { color: var(--danger-ink); font-weight: 700; }
+.page-record .rec-meter-row { display: none; }
+/* 錄音鈕縮小並往下 10px，離鍵盤遠一點避免誤按 */
+.page-record .rec-actions-v2 { margin-top: 10px; }
+.page-record .rec-actions-v2 .rec-main-circle { width: 40px; height: 40px; border-radius: 20px; }
+.page-record .rec-actions-v2 .rec-sub-circle { width: 34px; height: 34px; border-radius: 17px; }
+.page-record .rec-actions-v2 .rec-red-dot { width: 16px; height: 16px; border-radius: 8px; }
+.page-record .rec-actions-v2 .rec-dark-square { width: 12px; height: 12px; }
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .page-record .rec-meter-row { display: flex; }
+  .page-record .rec-actions-v2 { margin-top: 0; }
+  .page-record .rec-actions-v2 .rec-main-circle { width: 58px; height: 58px; border-radius: 29px; }
+  .page-record .rec-actions-v2 .rec-sub-circle { width: 44px; height: 44px; border-radius: 22px; }
+  .page-record .rec-actions-v2 .rec-red-dot { width: 24px; height: 24px; border-radius: 12px; }
+  .page-record .rec-actions-v2 .rec-dark-square { width: 18px; height: 18px; }
+
+  /* ===== 橫拿好彈鍵盤（A 版面）：音量條、錄音鈕、校正移到頂列右側，捲簾縮成一條 ===== */
+  .page-record.is-play { position: relative; }
+  .page-record.is-play .rec-topbar { padding-right: 204px; }
+  .page-record.is-play .rec-middle { min-height: 64px; }
+  .page-record.is-play .rec-middle .pitch-canvas { min-height: 0; }
+  .page-record.is-play .rec-side {
+    position: absolute; top: 8px; right: 20px; z-index: 6;
+    width: auto; height: 40px !important; padding: 0;
+    flex-direction: row; align-items: center; justify-content: flex-end; gap: 10px;
+  }
+  .page-record.is-play .rec-meter-row { order: 1; width: 92px; gap: 4px; }
+  .page-record.is-play .rec-meter-row svg { display: none; }
+  .page-record.is-play .rec-meter-row .clip-count-text { display: none; }
+  .page-record.is-play .rec-actions-v2 { order: 2; width: auto; gap: 6px; align-items: center; }
+  .page-record.is-play .rec-actions-v2 .rec-circle-wrap { font-size: 0; gap: 0; }
+  .page-record.is-play .rec-actions-v2 .rec-main-circle { width: 34px; height: 34px; border-radius: 17px; }
+  .page-record.is-play .rec-actions-v2 .rec-sub-circle { width: 30px; height: 30px; border-radius: 15px; }
+  .page-record.is-play .rec-actions-v2 .rec-red-dot { width: 13px; height: 13px; border-radius: 7px; }
+  .page-record.is-play .rec-actions-v2 .rec-dark-square { width: 11px; height: 11px; }
+  .page-record.is-play .rec-gate-row { order: 3; flex-direction: row; }
+  .page-record.is-play .rec-gate-row .rec-gate-text { display: none; }
+  .page-record.is-play .rec-gate-btn { min-height: 30px; height: 30px; padding: 0 10px; font-size: 0; }
+  .page-record.is-play .rec-gate-btn::after { content: '校正'; font-size: 12px; }
+  .page-record.is-play .rec-met-vol-popover { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 10px; height: auto !important; }
+  .page-record.is-play .rec-met-vol-popover .rec-only-countin { margin: 0; min-height: 0; height: auto; flex: 0 0 auto; }
+  .page-record.is-play .rec-met-vol-popover .rec-metro-vol-label { flex: 0 0 auto; }
+  .page-record.is-play .rec-met-vol-popover.is-open { display: flex; }
+  /* 節拍器音量改用喇叭按鈕跳出 */
+  .page-record.is-play .rec-metro-sub { position: relative; }
+  .page-record.is-play .rec-met-vol-btn.portrait-only { display: inline-flex !important; }
+  .page-record.is-play .rec-met-vol-popover {
+    display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 50;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px 12px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16); min-width: 210px;
+  }
+}
