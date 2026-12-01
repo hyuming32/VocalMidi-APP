@@ -96,6 +96,7 @@ export function computeAccompanimentRange({
   myRange = null,
   octaveShift = 0,
   landscapeWhites: customLandscapeWhites = undefined,
+  perRowWhites: customPerRowWhites = undefined,
 } = {}) {
   const { targetLow, targetHigh, baseStartWhite, baseStartLabel } = resolveBaseVoiceTarget({
     rangeName,
@@ -104,7 +105,11 @@ export function computeAccompanimentRange({
 
   const endWhite = snapUpToWhite(Math.max(baseStartWhite, targetHigh));
   const neededWhites = Math.max(1, countWhiteKeys(baseStartWhite, endWhite));
-  const perRowWhites = Math.max(8, Math.ceil(neededWhites / 2));
+  // 直拿每排白鍵數：外部指定時（例如「好彈鍵盤」每排 8 鍵）優先採用
+  const perRowWhites =
+    Number.isFinite(customPerRowWhites) && customPerRowWhites > 0
+      ? Math.round(customPerRowWhites)
+      : Math.max(8, Math.ceil(neededWhites / 2));
   // 若外部指定橫拿白鍵數（例如錄音頁依螢幕寬度計算），則優先採用；否則維持既有最小值 21 鍵
   const landscapeWhites =
     Number.isFinite(customLandscapeWhites) && customLandscapeWhites > 0

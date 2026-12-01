@@ -43,6 +43,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   myRange: null,
   pianoOctaveShift: 0,
   pianoSoundEnabled: true,
+  /** 錄音頁伴奏琴「好彈鍵盤」（紫燈）：直拿／橫拿各自記住 */
+  pianoPlayMode: { portrait: false, landscape: false },
   pianoDrawer: {
     recordPortrait: null,
     recordPortrait2: null,
@@ -262,6 +264,10 @@ export function normalizeSettings(raw) {
       typeof src.pianoSoundEnabled === 'boolean'
         ? src.pianoSoundEnabled
         : d.pianoSoundEnabled,
+    pianoPlayMode: {
+      portrait: Boolean(src.pianoPlayMode?.portrait),
+      landscape: Boolean(src.pianoPlayMode?.landscape),
+    },
     pianoDrawer: normalizePianoDrawer(src.pianoDrawer),
     calibration: {
       speaker: normalizeCalibrationEntry(cal.speaker),
@@ -352,6 +358,10 @@ export function updateSettings(patch, storage = defaultStorage()) {
     playback: {
       ...current.playback,
       ...(patch?.playback || {}),
+    },
+    pianoPlayMode: {
+      ...current.pianoPlayMode,
+      ...(patch?.pianoPlayMode || {}),
     },
     calibration: {
       ...current.calibration,

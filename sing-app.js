@@ -2624,6 +2624,11 @@ async function renderRecord(seq) {
     showCLabels: settings.showCLabels,
     isLandscape: landQuery.matches,
     compactPortrait: true,
+    playModePortrait: settings.pianoPlayMode.portrait,
+    playModeLandscape: settings.pianoPlayMode.landscape,
+    onPlayModeChange({ isLandscape, playMode }) {
+      settings = updateSettings({ pianoPlayMode: { [isLandscape ? 'landscape' : 'portrait']: playMode } });
+    },
     collapsed: initDrawer ? initDrawer.collapsed : false,
     expandedHeight: initDrawer?.ratio ? Math.round(initDrawer.ratio * initCfg.base) : undefined,
     defaultHeight: initCfg.defaultHeight,

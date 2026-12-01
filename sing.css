@@ -2677,3 +2677,20 @@ button:disabled {
 .edit-vol-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
 .edit-vol-row input { flex: 1; min-width: 120px; }
 .edit-vol-val { width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* 伴奏琴藍條左側紫燈：切換「好彈鍵盤／對音鍵盤」 */
+.accom-mode-btn.is-on .accom-sound-led {
+  background: #a78bfa;
+  border-color: #a78bfa;
+  box-shadow: 0 0 6px 1px rgba(167, 139, 250, 0.8);
+}
+.accom-port-header.is-compact .accom-mode-btn { width: 34px; min-width: 34px; height: 26px; min-height: 26px; }
+.accom-port-header.is-compact.is-land-strip .accom-mode-btn { height: 22px; min-height: 22px; }
+.accom-piano-wrap { position: relative; }
+.accom-mode-tip {
+  position: absolute; left: 50%; top: -8px; transform: translate(-50%, -100%);
+  background: rgba(30, 27, 75, 0.92); color: #ede9fe; border: 1px solid #a78bfa;
+  font-size: 14px; font-weight: 700; padding: 6px 14px; border-radius: 10px;
+  white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 160ms ease; z-index: 30;
+}
+.accom-mode-tip.is-show { opacity: 1; }

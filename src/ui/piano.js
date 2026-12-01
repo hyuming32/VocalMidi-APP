@@ -1038,6 +1038,9 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     collapsed: Boolean(options.collapsed),
     isLandscape: Boolean(options.isLandscape),
     compactStrip: Boolean(options.compactStrip ?? options.compactPortrait),
+    // 好彈鍵盤（白鍵較寬：直拿每排 8 鍵約 46px、橫拿約 54px）；直拿／橫拿各自記住
+    playModePortrait: Boolean(options.playModePortrait),
+    playModeLandscape: Boolean(options.playModeLandscape),
     defaultHeight: options.defaultHeight || (options.isLandscape ? 118 : 264),
     maxHeight: options.maxHeight || (options.isLandscape ? 180 : 380),
     savedHeight: options.expandedHeight ?? null,
@@ -1090,7 +1093,12 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     return state.compactStrip && state.isLandscape;
   }
 
+  function isPlayMode() {
+    return state.isLandscape ? state.playModeLandscape : state.playModePortrait;
+  }
+
   function getCompactLandscapeWhites(widthPx) {
+    if (isPlayMode()) return Math.max(10, Math.min(21, Math.round(Math.max(200, widthPx) / 54)));
     return Math.max(14, Math.min(21, Math.round(Math.max(200, widthPx) / 44)));
   }
 
@@ -1103,6 +1111,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       myRange: state.myRange,
       octaveShift: state.octaveShift,
       landscapeWhites: customLandscapeWhites,
+      perRowWhites: state.compactStrip && !state.isLandscape && isPlayMode() ? 8 : undefined,
     });
   }
 
@@ -1480,6 +1489,42 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     return btn;
   }
 
+  let modeTipTimer = null;
+  function showModeTip(text) {
+    let tip = root.querySelector('.accom-mode-tip');
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.className = 'accom-mode-tip';
+      tip.setAttribute('role', 'status');
+      root.appendChild(tip);
+    }
+    tip.textContent = text;
+    tip.classList.add('is-show');
+    clearTimeout(modeTipTimer);
+    modeTipTimer = setTimeout(() => tip.classList.remove('is-show'), 1400);
+  }
+
+  function makeModeBtn() {
+    const on = isPlayMode();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `accom-sound-btn accom-mode-btn ${on ? 'is-on' : ''}`;
+    btn.setAttribute('aria-pressed', String(on));
+    btn.setAttribute('aria-label', on ? '目前是好彈鍵盤，按一下換成對音鍵盤' : '目前是對音鍵盤，按一下換成好彈鍵盤');
+    btn.title = on ? '好彈鍵盤' : '對音鍵盤';
+    btn.innerHTML = '<span class="accom-sound-led"></span>';
+    btn.addEventListener('click', () => {
+      const next = !isPlayMode();
+      if (state.isLandscape) state.playModeLandscape = next;
+      else state.playModePortrait = next;
+      options.onPlayModeChange?.({ isLandscape: state.isLandscape, playMode: next });
+      releaseAllPressedKeys();
+      rebuild();
+      showModeTip(next ? '好彈鍵盤' : '對音鍵盤');
+    });
+    return btn;
+  }
+
   function rebuild() {
     containerWidth = root.clientWidth || mountEl.clientWidth || (state.isLandscape ? 804 : 350);
     updateHandleText();
@@ -1555,7 +1600,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
         const centerWrap = document.createElement('div');
         centerWrap.className = 'accom-strip-center';
-        centerWrap.append(rangeSpan, subSpan, soundBtn, noteReadoutEl);
+        centerWrap.append(makeModeBtn(), rangeSpan, subSpan, soundBtn, noteReadoutEl);
         header.append(grip, downBtn, centerWrap, upBtn);
         bindStripDrag(header);
 
@@ -1650,7 +1695,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       grip.setAttribute('aria-hidden', 'true');
       const centerWrap = document.createElement('div');
       centerWrap.className = 'accom-strip-center';
-      centerWrap.append(rangeText, titleSpan, soundBtn);
+      centerWrap.append(makeModeBtn(), rangeText, titleSpan, soundBtn);
       header.append(grip, downBtn, centerWrap, upBtn);
       bindStripDrag(header);
     } else {
@@ -1852,6 +1897,12 @@ export function createAccompanimentPiano(mountEl, options = {}) {
           dirty = true;
         }
       }
+      for (const k of ['playModePortrait', 'playModeLandscape']) {
+        if (patch[k] !== undefined && Boolean(patch[k]) !== state[k]) {
+          state[k] = Boolean(patch[k]);
+          dirty = true;
+        }
+      }
       if (patch.compactStrip !== undefined || patch.compactPortrait !== undefined) {
         const nextCompact = Boolean(patch.compactStrip ?? patch.compactPortrait);
         if (nextCompact !== state.compactStrip) {
@@ -1876,6 +1927,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     dispose() {
       releaseAllPressedKeys();
       clearTimeout(noteReadoutTimer);
+      clearTimeout(modeTipTimer);
       if (ro) ro.disconnect();
       synth.dispose();
     },
