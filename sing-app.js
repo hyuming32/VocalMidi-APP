@@ -3791,10 +3791,24 @@ async function renderEdit(seq, takeId) {
     ? Math.round(initEditDrawer.ratio * initEditCfg.ratioBase)
     : undefined;
 
+  function computeSongRange(notes) {
+    if (!notes || !notes.length) return null;
+    let low = Infinity;
+    let high = -Infinity;
+    for (let i = 0; i < notes.length; i++) {
+      const p = notes[i].pitch;
+      if (!Number.isFinite(p)) continue;
+      if (p < low) low = p;
+      if (p > high) high = p;
+    }
+    return Number.isFinite(low) && Number.isFinite(high) ? { low, high } : null;
+  }
+
   const pianoCtrl = createAccompanimentPiano(document.getElementById('edit-piano-mount'), {
     rangeName: settings.rangeName,
     myRange: settings.myRange,
     octaveShift: settings.pianoOctaveShift,
+    songRange: computeSongRange(editor.notes),
     pianoSoundEnabled: settings.pianoSoundEnabled,
     needleColor: settings.needleColor,
     litColor: settings.litColor,
@@ -3965,6 +3979,7 @@ async function renderEdit(seq, takeId) {
     onChange() {
       updateEditButtons();
       syncPianoAt(roll.playhead);
+      pianoCtrl.setSongRange(computeSongRange(editor.notes));
     },
     onPlayheadChange(sec) {
       const text = `${fmtDuration(sec)} / ${fmtDuration(duration)}`;
@@ -4047,6 +4062,7 @@ async function renderEdit(seq, takeId) {
     updateChips();
     updateEditButtons();
     syncPianoAt(roll.playhead);
+    pianoCtrl.setSongRange(computeSongRange(editor.notes));
     scheduleSave();
   }
 
