@@ -24,7 +24,7 @@ import {
 import { buildExport, buildExportFileBase } from './src/singExport.js';
 import { parseHash, formatHash } from './src/ui/router.js';
 import { createTapTempo } from './src/ui/tapTempo.js';
-import { createAccompanimentPiano, renderPianoPreviewSvg } from './src/ui/piano.js';
+import { LANDSCAPE_MQ, createAccompanimentPiano, renderPianoPreviewSvg } from './src/ui/piano.js';
 import { createMetronomeButton, createTransportMetronome } from './src/ui/metronomeIcon.js';
 import { createPitchCanvas } from './src/ui/pitchCanvas.js';
 import { createRangeTestKeyboard, renderVocalRangeSelector } from './src/ui/rangeChart.js';
@@ -2600,7 +2600,8 @@ async function renderRecord(seq) {
   let countInTargetTotal = countInBars * beatsPerBar;
   let warnedAudibleKey = false;
 
-  const landQuery = window.matchMedia('(orientation: landscape) and (max-height: 500px)');
+  const landQuery = window.matchMedia(LANDSCAPE_MQ);
+  const isTallLandscape = () => landQuery.matches && window.innerHeight > 500;
   // 橫拿改用新鍵名：舊比例是以固定基準 220 存的，套到新算法會讓鍵盤過高蓋住捲簾
   // 對音鍵盤／好彈鍵盤、直拿／橫拿各自記住拖曳高度
   const isPlayModeNow = () => (landQuery.matches ? settings.pianoPlayMode.landscape : settings.pianoPlayMode.portrait);
@@ -2842,13 +2843,16 @@ async function renderRecord(seq) {
 
   function getPianoHeightConfig() {
     if (landQuery.matches) {
-      // 中間（捲簾＋右側錄音區）至少保留 LAND_MIDDLE_MIN；鍵盤預設＝藍條 28＋琴鍵 110＋上緣 3
-      // 好彈鍵盤：錄音鈕移到頂列，中間只留 64px 的捲簾，鍵盤預設撐滿（約 220px 琴鍵）
+      // 中間（捲簾＋右側錄音區）至少保留 LAND_MIDDLE_MIN；鍵盤預設＝藍條 28＋琴鍵＋上緣 3
+      // 手機好彈鍵盤：錄音鈕移到頂列，中間只留 64px 的捲簾，鍵盤預設撐滿；平板（tall）兩模式都保留右側錄音區
       const play = isPlayModeNow();
-      const LAND_MIDDLE_MIN = play ? 64 : 164;
+      const tall = isTallLandscape();
+      const LAND_MIDDLE_MIN = !tall && play ? 64 : 164;
       const avail = getLandscapeAvailForPitchAndPiano();
       const maxHeight = Math.max(90, avail - LAND_MIDDLE_MIN);
-      const defaultHeight = play ? maxHeight : Math.min(maxHeight, 141);
+      const defaultHeight = tall
+        ? Math.min(maxHeight, 28 + 3 + (play ? 260 : 180))
+        : (play ? maxHeight : Math.min(maxHeight, 141));
       return { base: avail, defaultHeight, maxHeight };
     }
     const avail = getPortraitAvailForPitchAndPiano();
@@ -2955,10 +2959,10 @@ async function renderRecord(seq) {
     });
     syncPitchHeight();
   }
-  // 橫拿好彈鍵盤：錄音鈕、音量條、校正移到頂列（CSS 用 .is-play 切換版面）
+  // 手機橫拿好彈鍵盤：錄音鈕、音量條、校正移到頂列（CSS 用 .is-play 切換版面）；平板（tall）保留右側欄
   function applyPlayModeClass() {
     const viewEl = document.getElementById('view-record');
-    const on = landQuery.matches && settings.pianoPlayMode.landscape;
+    const on = landQuery.matches && !isTallLandscape() && settings.pianoPlayMode.landscape;
     if (viewEl) viewEl.classList.toggle('is-play', on);
     // 頂列空間不夠：「只響預備拍」收進喇叭按鈕的彈出框，回到一般版面再放回原位
     const countInLabel = document.querySelector('#view-record .rec-only-countin');
@@ -3601,7 +3605,8 @@ async function renderEdit(seq, takeId) {
   const duration = Math.max(0.5, take.durationSec || lastNoteEnd || 4);
 
   const editor = new NoteEditor(take.notes || [], take.rawNotes || take.notes || []);
-  const landQuery = window.matchMedia('(orientation: landscape) and (max-height: 500px)');
+  const landQuery = window.matchMedia(LANDSCAPE_MQ);
+  const isTallLandscape = () => landQuery.matches && window.innerHeight > 500;
   let disposed = false;
   let saveTimer = null;
 
@@ -3768,6 +3773,11 @@ async function renderEdit(seq, takeId) {
 
   const getEditDrawerKey = () => (landQuery.matches ? 'editLandscape' : 'editPortrait');
   const getEditDrawerPref = () => settings.pianoDrawer?.[getEditDrawerKey()] || null;
+  const getEditPianoCfg = () => {
+    if (!landQuery.matches) return { defaultHeight: 210, maxHeight: 300, ratioBase: 360 };
+    if (isTallLandscape()) return { defaultHeight: 180, maxHeight: 320, ratioBase: 420 };
+    return { defaultHeight: 110, maxHeight: 160, ratioBase: 220 };
+  };
   function syncEditRollHeight() {
     rollCanvasEl.style.height = '';
     roll?.resize();
@@ -3775,9 +3785,10 @@ async function renderEdit(seq, takeId) {
 
   let roll = null;
   const initEditDrawer = getEditDrawerPref();
+  const initEditCfg = getEditPianoCfg();
   const initCollapsed = initEditDrawer ? initEditDrawer.collapsed : true;
   const initExpandedH = initEditDrawer?.ratio
-    ? Math.round(initEditDrawer.ratio * (landQuery.matches ? 220 : 360))
+    ? Math.round(initEditDrawer.ratio * initEditCfg.ratioBase)
     : undefined;
 
   const pianoCtrl = createAccompanimentPiano(document.getElementById('edit-piano-mount'), {
@@ -3791,8 +3802,8 @@ async function renderEdit(seq, takeId) {
     isLandscape: landQuery.matches,
     collapsed: initCollapsed,
     expandedHeight: initExpandedH,
-    defaultHeight: landQuery.matches ? 110 : 210,
-    maxHeight: landQuery.matches ? 160 : 300,
+    defaultHeight: initEditCfg.defaultHeight,
+    maxHeight: initEditCfg.maxHeight,
     onOctaveChange(nextShift) {
       settings = updateSettings({ pianoOctaveShift: nextShift });
     },
@@ -3803,7 +3814,8 @@ async function renderEdit(seq, takeId) {
       syncEditRollHeight(collapsed, height);
     },
     onDrawerChange({ collapsed, height }) {
-      const ratio = Math.max(0.15, Math.min(0.85, height / (landQuery.matches ? 220 : 360)));
+      const cfg = getEditPianoCfg();
+      const ratio = Math.max(0.15, Math.min(0.85, height / cfg.ratioBase));
       settings = updateSettings({
         pianoDrawer: { [getEditDrawerKey()]: { collapsed, ratio } },
       });
@@ -4087,24 +4099,25 @@ async function renderEdit(seq, takeId) {
   const onOrientationChange = () => {
     if (disposed || seq !== renderSeq) return;
     const pref = getEditDrawerPref();
+    const cfg = getEditPianoCfg();
     const isCollapsed = pref ? pref.collapsed : true;
-    const expH = pref?.ratio ? Math.round(pref.ratio * (landQuery.matches ? 220 : 360)) : undefined;
+    const expH = pref?.ratio ? Math.round(pref.ratio * cfg.ratioBase) : undefined;
     pianoCtrl.setOptions({
       isLandscape: landQuery.matches,
       collapsed: isCollapsed,
       expandedHeight: expH,
-      defaultHeight: landQuery.matches ? 110 : 210,
-      maxHeight: landQuery.matches ? 160 : 300,
+      defaultHeight: cfg.defaultHeight,
+      maxHeight: cfg.maxHeight,
     });
     updateEditButtons();
     setTimeout(() => {
-      syncEditRollHeight(isCollapsed, isCollapsed ? 18 : (expH || (landQuery.matches ? 110 : 210)));
+      syncEditRollHeight(isCollapsed, isCollapsed ? 18 : (expH || cfg.defaultHeight));
       pianoCtrl.resize();
     }, 30);
   };
   landQuery.addEventListener('change', onOrientationChange);
 
-  syncEditRollHeight(initCollapsed, initCollapsed ? 18 : (initExpandedH || (landQuery.matches ? 110 : 210)));
+  syncEditRollHeight(initCollapsed, initCollapsed ? 18 : (initExpandedH || initEditCfg.defaultHeight));
 
   updateEditButtons();
   syncPianoAt(0);

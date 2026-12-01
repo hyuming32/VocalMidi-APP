@@ -7,6 +7,10 @@ import { noteName } from '../range/notes.js';
 import { renderAdditiveNote } from './additivePiano.js';
 import { clampPianoHeight, resolveDrawerPointerEnd } from './pianoDrawer.js';
 
+/** 橫向版面媒體查詢（手機橫拿 <= 500px，或觸控平板橫拿） */
+export const LANDSCAPE_MQ =
+  '(orientation: landscape) and (max-height: 500px), (orientation: landscape) and (hover: none) and (pointer: coarse)';
+
 /** 白鍵間隙比例（以白鍵中心距 W = 1.0 為基準） */
 export const WHITE_GAP = 0.04;
 export const BLACK_WIDTH = 0.52;
@@ -608,7 +612,7 @@ export function createPianoPanel(mountEl, options = {}) {
   function rebuildSvg() {
     const w = panel.clientWidth || containerWidth || 350;
     containerWidth = w;
-    const isLandscape = window.innerWidth > window.innerHeight && window.innerHeight <= 520;
+    const isLandscape = window.matchMedia(LANDSCAPE_MQ).matches;
     const W = computeWhiteKeyWidth(containerWidth, isLandscape);
     const collapsed = state.collapsed;
 
@@ -1097,13 +1101,34 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     return state.compactStrip && state.isLandscape;
   }
 
+  function isTallLandscape() {
+    return state.isLandscape && window.innerHeight > 500;
+  }
+
   function isPlayMode() {
     return state.isLandscape ? state.playModeLandscape : state.playModePortrait;
   }
 
   function getCompactLandscapeWhites(widthPx) {
-    if (isPlayMode()) return Math.max(10, Math.min(21, Math.round(Math.max(200, widthPx) / 54)));
-    return Math.max(14, Math.min(21, Math.round(Math.max(200, widthPx) / 44)));
+    const w = Math.max(200, widthPx);
+    const tall = isTallLandscape();
+    const maxWhites = tall ? 30 : 21;
+    if (isPlayMode()) return Math.max(10, Math.min(maxWhites, Math.round(w / (tall ? 60 : 54))));
+    return Math.max(14, Math.min(maxWhites, Math.round(w / (tall ? 52 : 44))));
+  }
+
+  function getCompactPortraitPerRowWhites() {
+    if (!state.compactStrip || state.isLandscape) return undefined;
+    if (containerWidth > 600) {
+      if (isPlayMode()) return Math.max(7, Math.round(containerWidth / 64));
+      const base = computeAccompanimentRange({
+        rangeName: state.rangeName,
+        myRange: state.myRange,
+        octaveShift: state.octaveShift,
+      });
+      return Math.max(base.perRowWhites, Math.round(containerWidth / 56));
+    }
+    return isPlayMode() ? 7 : undefined;
   }
 
   function getRangeSpec() {
@@ -1115,7 +1140,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       myRange: state.myRange,
       octaveShift: state.octaveShift,
       landscapeWhites: customLandscapeWhites,
-      perRowWhites: state.compactStrip && !state.isLandscape && isPlayMode() ? 7 : undefined,
+      perRowWhites: getCompactPortraitPerRowWhites(),
       centerLandscape: state.compactStrip,
       centerPortrait: state.compactStrip && isPlayMode(),
     });
