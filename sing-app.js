@@ -2575,22 +2575,9 @@ async function renderRecord(seq) {
     return Math.max(240, viewH - 30 - topbarH - warnH - bottomPx);
   }
 
-  function getLandscapeAvailForPitchAndPiano() {
-    const viewEl = document.getElementById('view-record');
-    const viewH = viewEl?.clientHeight || window.innerHeight || 390;
-    const cs = viewEl ? getComputedStyle(viewEl) : null;
-    const padV = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 18;
-    const topbarH = document.querySelector('#view-record .rec-topbar')?.offsetHeight || 40;
-    const warnH = keyWarnEl && !keyWarnEl.classList.contains('hidden') ? keyWarnEl.offsetHeight + 6 : 0;
-    return Math.max(180, viewH - padV - topbarH - warnH - 12);
-  }
-
   function getPianoHeightConfig() {
     if (landQuery.matches) {
-      const avail = getLandscapeAvailForPitchAndPiano();
-      const maxHeight = Math.max(120, avail - 90);
-      const defaultHeight = Math.min(maxHeight, Math.round(avail * 0.52));
-      return { base: avail, defaultHeight, maxHeight };
+      return { base: 220, defaultHeight: 116, maxHeight: 160 };
     }
     const avail = getPortraitAvailForPitchAndPiano();
     const maxHeight = Math.max(140, avail - 80);
