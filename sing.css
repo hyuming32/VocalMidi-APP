@@ -116,12 +116,19 @@ button:disabled {
   gap: 16px;
 }
 
-.page-edit,
-.page-record {
+.page-edit {
   height: 100dvh;
   min-height: 0;
   padding: 14px 20px calc(18px + env(safe-area-inset-bottom, 0px));
   gap: 10px;
+}
+
+.page-record {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  gap: 6px;
 }
 
 /* 頂列 */
@@ -704,14 +711,28 @@ button:disabled {
 .rec-topbar {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 
 .rec-status-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 44px;
+  gap: 8px;
+  min-height: 36px;
+  height: 36px;
+}
+
+.page-record .rec-status-row .back-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+#rec-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
 }
 
 .rec-middle {
@@ -719,29 +740,53 @@ button:disabled {
 }
 
 .rec-side {
-  display: contents;
+  order: 4;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 2px 2px;
+  overflow: hidden;
+}
+
+.rec-bottom-grip {
+  height: 16px;
+  min-height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+  flex-shrink: 0;
+}
+
+.rec-bottom-grip-pill {
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: #cbd5e1;
 }
 
 .rec-topbar { order: 1; flex-shrink: 0; }
 .pitch-canvas-wrap {
   order: 2;
   flex: 1;
-  min-height: 82px;
+  min-height: 80px;
   display: flex;
   flex-direction: column;
 }
 .pitch-canvas-wrap .pitch-canvas {
   flex: 1;
   height: 100%;
-  min-height: 82px;
+  min-height: 80px;
 }
 .rec-piano-mount { order: 3; flex-shrink: 0; }
 .rec-meter-row {
-  order: 4;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .rec-hint {
   order: 5;
@@ -1085,9 +1130,11 @@ button:disabled {
     align-items: center;
     justify-content: space-between;
     width: 158px;
+    height: auto !important;
     flex-shrink: 0;
     padding: 4px 0;
     order: 2;
+    overflow: visible;
   }
 
   .rec-actions {
@@ -1237,24 +1284,86 @@ button:disabled {
 
 /* 節拍器控制卡片與 TransportBar「− [擺錘＋BPM] ＋」 */
 .rec-metro-card {
+  position: relative;
   background: var(--card);
   border-radius: 14px;
-  padding: 10px 14px;
+  padding: 6px 8px;
+  min-height: 64px;
   box-shadow: var(--shadow);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-rows: auto auto;
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: center;
 }
 .rec-metro-top {
+  display: contents;
+}
+#rec-metro-mount {
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+.rec-metro-right {
+  grid-column: 2;
+  grid-row: 1;
   display: flex;
   align-items: center;
-  gap: 10px;
+  min-width: 0;
+}
+.rec-metro-ready-info {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.rec-timesig-text {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.rec-metro-hint {
+  display: none;
+  font-size: 11px;
+  color: var(--muted);
 }
 .rec-metro-sub {
+  display: contents;
+}
+.rec-met-vol-btn {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  width: 32px;
+  height: 30px;
+  min-width: 32px;
+  min-height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink-sub);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.rec-met-vol-popover {
+  display: none;
+  position: absolute;
+  right: 8px;
+  top: calc(100% + 4px);
+  z-index: 50;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  min-width: 210px;
+}
+.rec-met-vol-popover.is-open {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 .rec-metro-vol-label {
   flex: 1;
@@ -1273,28 +1382,32 @@ button:disabled {
   accent-color: var(--accent);
 }
 .rec-only-countin {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  justify-self: end;
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: 4px;
+  font-size: 12px;
   color: var(--ink-sub);
-  min-height: 30px;
+  min-height: 22px;
+  white-space: nowrap;
   cursor: pointer;
 }
 .rec-only-countin input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   accent-color: var(--accent);
 }
 
 .metro-transport {
-  height: 48px;
+  height: 52px;
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: #ffffff;
-  padding: 0 2px;
+  padding: 2px;
   flex-shrink: 0;
 }
 .metro-transport.is-on {
@@ -1302,13 +1415,14 @@ button:disabled {
   background: var(--accent-soft);
 }
 .metro-step-btn {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
+  width: 48px;
+  height: 48px;
+  min-width: 48px;
+  min-height: 48px;
   border: none;
+  border-radius: 10px;
   background: transparent;
-  font-size: 22px;
+  font-size: 24px;
   color: var(--ink);
   display: inline-flex;
   align-items: center;
@@ -1320,15 +1434,15 @@ button:disabled {
   opacity: 1;
 }
 .metro-mid-btn {
-  height: 44px;
-  min-height: 44px;
+  height: 48px;
+  min-height: 48px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 6px;
+  gap: 4px;
+  padding: 0 4px;
   border: none;
   background: transparent;
-  font-size: 20px;
+  font-size: 27px;
   font-weight: 700;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -1408,6 +1522,15 @@ button:disabled {
   overflow: hidden;
   flex: 1;
 }
+.meter-tick-gate {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 8px;
+  background: #334155;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
 .meter-tick-6db {
   position: absolute;
   left: 75%;
@@ -1448,35 +1571,70 @@ button:disabled {
 }
 
 /* 錄音頁底部控制區（準備／錄音／暫停） */
+.rec-bottom-row2 {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.rec-bottom-row2 .rec-gate-row {
+  display: contents;
+}
+.rec-bottom-row2 .rec-gate-row.hidden {
+  display: none;
+}
+.rec-bottom-row2 .rec-gate-text {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: pre-line;
+}
+.rec-bottom-row2 .rec-gate-btn {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
 .rec-actions-v2 {
-  order: 6;
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: center;
   flex-shrink: 0;
   margin-top: 0;
   display: flex;
   align-items: flex-end;
-  justify-content: space-around;
-  gap: 12px;
-  padding-top: 4px;
+  justify-content: center;
+  gap: 10px;
+  padding-top: 0;
 }
 .rec-circle-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   border: none;
   background: transparent;
   padding: 0;
   color: var(--ink-sub);
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
 }
 .rec-circle-wrap.is-danger-label {
   color: var(--danger-ink);
 }
 .rec-main-circle {
-  width: 78px;
-  height: 78px;
-  border-radius: 39px;
+  width: 54px;
+  height: 54px;
+  border-radius: 27px;
   background: #ffffff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
   display: flex;
@@ -1484,9 +1642,9 @@ button:disabled {
   justify-content: center;
 }
 .rec-sub-circle {
-  width: 60px;
-  height: 60px;
-  border-radius: 30px;
+  width: 44px;
+  height: 44px;
+  border-radius: 22px;
   background: #ffffff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
   display: flex;
@@ -1494,16 +1652,16 @@ button:disabled {
   justify-content: center;
 }
 .rec-red-dot {
-  width: 30px;
-  height: 30px;
-  border-radius: 15px;
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
   background: #d93838;
   display: block;
 }
 .rec-dark-square {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
   background: #1d2433;
   display: block;
 }
@@ -1571,6 +1729,66 @@ button:disabled {
   justify-content: space-between;
   padding: 6px 8px 2px;
   background: var(--piano-bg);
+}
+.accom-port-header.is-compact {
+  position: relative;
+  height: 34px;
+  min-height: 34px;
+  padding: 4px 4px 0;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.accom-strip-grip {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(203, 213, 225, 0.55);
+  pointer-events: none;
+}
+.accom-strip-center {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+}
+.accom-port-header.is-compact .accom-port-title {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+}
+.accom-port-header.is-compact .accom-oct-btn {
+  width: 44px;
+  min-width: 44px;
+  height: 28px;
+  min-height: 28px;
+  flex-shrink: 0;
+}
+.accom-port-header.is-compact .accom-sound-btn {
+  width: 34px;
+  min-width: 34px;
+  height: 26px;
+  min-height: 26px;
+}
+.accom-mini-strip.is-compact {
+  position: relative;
+  height: 24px;
+  padding-top: 6px;
+  background: var(--piano-bg);
+  cursor: ns-resize;
+  touch-action: none;
+}
+.accom-port-stage.is-compact {
+  padding: 2px 4px 4px;
+}
+.accom-chassis-divider {
+  height: 3px;
+  background: #0b0e14;
 }
 .accom-port-title {
   font-size: 11px;
@@ -1805,21 +2023,51 @@ button:disabled {
   .rec-topbar {
     gap: 8px;
   }
+  .rec-status-row {
+    height: auto;
+    min-height: 40px;
+  }
+  .page-record .rec-status-row .back-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
   .rec-metro-card {
     background: transparent;
     box-shadow: none;
     padding: 0;
     border-radius: 0;
+    display: flex;
     flex-direction: row;
     align-items: center;
     gap: 8px;
     flex: 1;
     min-width: 0;
+    min-height: 0;
   }
   .rec-metro-top {
+    display: flex;
+    align-items: center;
     flex: 1;
     min-width: 0;
     gap: 8px;
+  }
+  .rec-metro-right {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .rec-metro-ready-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rec-timesig-text {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--ink-sub);
   }
   #rec-metro-hint {
     display: none;
@@ -1840,9 +2088,20 @@ button:disabled {
     min-width: 22px;
   }
   .rec-metro-sub {
+    display: flex;
+    align-items: center;
     flex-wrap: nowrap;
     gap: 8px;
     flex-shrink: 0;
+  }
+  .rec-met-vol-popover {
+    display: contents;
+    position: static;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    min-width: 0;
   }
   .rec-metro-vol-label {
     width: 108px;
@@ -1854,24 +2113,34 @@ button:disabled {
   .rec-only-countin {
     white-space: nowrap;
     font-size: 12px;
+    min-height: 30px;
     flex-shrink: 0;
   }
-  .metro-transport {
+  .metro-transport,
+  .page-record .metro-transport {
     height: 44px;
+    padding: 0 2px;
   }
-  .metro-step-btn {
+  .metro-step-btn,
+  .page-record .metro-step-btn {
     width: 40px;
     min-width: 40px;
     height: 40px;
     min-height: 40px;
+    font-size: 22px;
   }
-  .metro-mid-btn {
+  .metro-mid-btn,
+  .page-record .metro-mid-btn {
     height: 40px;
     min-height: 40px;
     font-size: 18px;
     padding: 0 5px;
     gap: 4px;
   }
+  .rec-bottom-row2 {
+    display: contents;
+  }
+  .rec-bottom-row2 .rec-actions-v2,
   .rec-actions-v2 {
     order: 1;
     margin-top: 0;
@@ -1884,14 +2153,17 @@ button:disabled {
   .rec-actions-v2 .rec-main-circle {
     width: 58px;
     height: 58px;
+    border-radius: 29px;
   }
   .rec-actions-v2 .rec-sub-circle {
     width: 44px;
     height: 44px;
+    border-radius: 22px;
   }
   .rec-actions-v2 .rec-red-dot {
     width: 24px;
     height: 24px;
+    border-radius: 12px;
   }
   .rec-actions-v2 .rec-dark-square {
     width: 18px;
@@ -1901,6 +2173,7 @@ button:disabled {
     width: 176px;
   }
   .rec-meter-row {
+    order: 3;
     width: 172px;
   }
 }
@@ -1936,9 +2209,14 @@ button:disabled {
 .seg-group.seg-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 @media (orientation: landscape) and (max-height: 500px) {
-  .rec-gate-row { flex-direction: column; align-items: stretch; gap: 4px; margin-top: 0; }
+  .rec-bottom-row2 .rec-gate-row,
+  .rec-gate-row { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin-top: 0; order: 2; }
+  .rec-bottom-row2 .rec-gate-row.hidden,
+  .rec-gate-row.hidden { display: none; }
+  .rec-bottom-row2 .rec-gate-text,
   .rec-gate-text { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
-  .rec-gate-btn { min-height: 32px; font-size: 12px; }
+  .rec-bottom-row2 .rec-gate-btn,
+  .rec-gate-btn { min-height: 32px; height: auto; font-size: 12px; }
 }
 
 /* 首頁步驟卡：第一步＝試唱測音域（深橘色） */

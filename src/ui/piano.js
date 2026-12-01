@@ -985,6 +985,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     showCLabels: options.showCLabels !== undefined ? Boolean(options.showCLabels) : true,
     collapsed: Boolean(options.collapsed),
     isLandscape: Boolean(options.isLandscape),
+    compactPortrait: Boolean(options.compactPortrait),
     defaultHeight: options.defaultHeight || (options.isLandscape ? 118 : 264),
     maxHeight: options.maxHeight || (options.isLandscape ? 180 : 380),
     savedHeight: options.expandedHeight ?? null,
@@ -1031,6 +1032,8 @@ export function createAccompanimentPiano(mountEl, options = {}) {
   }
 
   function updateHandleText() {
+    const isCompactPort = state.compactPortrait && !state.isLandscape;
+    handleBtn.style.display = isCompactPort ? 'none' : '';
     const c = state.collapsed;
     pill.classList.toggle('is-collapsed', c);
     handleHint.textContent = c ? '往上拉展開鋼琴' : '拖曳調整上下比例・往下拉到底收合';
@@ -1381,9 +1384,10 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     body.innerHTML = '';
 
     const spec = getRangeSpec();
+    const isCompactPort = state.compactPortrait && !state.isLandscape;
 
     if (state.collapsed) {
-      body.className = 'accom-body is-collapsed';
+      body.className = isCompactPort ? 'accom-body is-collapsed is-compact' : 'accom-body is-collapsed';
       const range = state.isLandscape ? spec.landscape : spec.portrait;
       const whiteCount = state.isLandscape ? spec.landscapeWhites : spec.perRowWhites * 2;
       const W = Math.max(8, containerWidth / Math.max(1, whiteCount));
@@ -1397,7 +1401,15 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       });
       rowControllers.push(ctrl);
       const miniWrap = document.createElement('div');
-      miniWrap.className = 'accom-mini-strip';
+      miniWrap.className = isCompactPort ? 'accom-mini-strip is-compact' : 'accom-mini-strip';
+      if (isCompactPort) {
+        const grip = document.createElement('span');
+        grip.className = 'accom-strip-grip';
+        grip.setAttribute('aria-hidden', 'true');
+        miniWrap.appendChild(grip);
+        miniWrap.setAttribute('aria-label', '鋼琴拉桿：往上拉或點擊展開鋼琴');
+        bindStripDrag(miniWrap);
+      }
       miniWrap.appendChild(ctrl.svg);
       body.appendChild(miniWrap);
       updateAllNeedles();
@@ -1453,34 +1465,54 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     }
 
     // 直拿雙排
-    body.className = 'accom-body is-portrait';
+    body.className = isCompactPort ? 'accom-body is-portrait is-compact' : 'accom-body is-portrait';
 
     const header = document.createElement('div');
-    header.className = 'accom-port-header';
-    const octWrap = document.createElement('div');
-    octWrap.className = 'accom-oct-row';
     const { downBtn, upBtn } = makeOctaveButtons(spec);
     const rangeText = document.createElement('span');
     rangeText.className = 'accom-range-text';
-    rangeText.style.minWidth = '64px';
     rangeText.textContent = spec.portrait.label;
-    octWrap.append(downBtn, rangeText, upBtn);
-
     const titleSpan = document.createElement('span');
     titleSpan.className = 'accom-port-title';
     titleSpan.textContent = '伴奏琴';
-
     const soundBtn = makeSoundBtn();
-    header.append(octWrap, titleSpan, soundBtn);
+
+    if (isCompactPort) {
+      header.className = 'accom-port-header is-compact';
+      const grip = document.createElement('span');
+      grip.className = 'accom-strip-grip';
+      grip.setAttribute('aria-hidden', 'true');
+      const centerWrap = document.createElement('div');
+      centerWrap.className = 'accom-strip-center';
+      centerWrap.append(rangeText, titleSpan, soundBtn);
+      header.append(grip, downBtn, centerWrap, upBtn);
+      bindStripDrag(header);
+    } else {
+      header.className = 'accom-port-header';
+      const octWrap = document.createElement('div');
+      octWrap.className = 'accom-oct-row';
+      rangeText.style.minWidth = '64px';
+      octWrap.append(downBtn, rangeText, upBtn);
+      header.append(octWrap, titleSpan, soundBtn);
+    }
 
     const rowsStage = document.createElement('div');
-    rowsStage.className = 'accom-port-stage';
+    rowsStage.className = isCompactPort ? 'accom-port-stage is-compact' : 'accom-port-stage';
 
-    const availW = Math.max(220, containerWidth - 20);
-    const W = Math.min(34, availW / spec.perRowWhites);
-    const naturalRowH = 3.1 * W;
-    const availRowsH = Math.max(96, totalH - 42 - 30 - 16);
-    const rowH = Math.max(46, Math.min(naturalRowH, Math.floor(availRowsH / 2)));
+    let W;
+    let rowH;
+    if (isCompactPort) {
+      const availW = Math.max(220, containerWidth - 8);
+      W = availW / spec.perRowWhites;
+      const availRowsH = Math.max(96, totalH - 34 - 6 - 3);
+      rowH = Math.max(46, Math.floor(availRowsH / 2));
+    } else {
+      const availW = Math.max(220, containerWidth - 20);
+      W = Math.min(34, availW / spec.perRowWhites);
+      const naturalRowH = 3.1 * W;
+      const availRowsH = Math.max(96, totalH - 42 - 30 - 16);
+      rowH = Math.max(46, Math.min(naturalRowH, Math.floor(availRowsH / 2)));
+    }
 
     const upperCtrl = buildRowSvg({
       lowMidi: spec.portrait.upper.lowMidi,
@@ -1504,16 +1536,22 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     upperFrame.className = 'accom-kbd-bevel';
     upperFrame.appendChild(upperCtrl.svg);
 
-    const chassis = document.createElement('div');
-    chassis.className = 'accom-chassis-bar';
-    const upperTag = document.createElement('span');
-    upperTag.textContent = `▲ 上排 ${spec.portrait.upper.label}`;
-    const lowerTag = document.createElement('span');
-    lowerTag.textContent =
-      state.octaveShift === 0
-        ? `▼ 下排 ${spec.portrait.lower.label}（從最低音 ${spec.baseStartLabel} 開始）`
-        : `▼ 下排 ${spec.portrait.lower.label}（移 ${state.octaveShift > 0 ? '+' : ''}${state.octaveShift} 八度）`;
-    chassis.append(upperTag, lowerTag);
+    let midDivider;
+    if (isCompactPort) {
+      midDivider = document.createElement('div');
+      midDivider.className = 'accom-chassis-divider';
+    } else {
+      midDivider = document.createElement('div');
+      midDivider.className = 'accom-chassis-bar';
+      const upperTag = document.createElement('span');
+      upperTag.textContent = `▲ 上排 ${spec.portrait.upper.label}`;
+      const lowerTag = document.createElement('span');
+      lowerTag.textContent =
+        state.octaveShift === 0
+          ? `▼ 下排 ${spec.portrait.lower.label}（從最低音 ${spec.baseStartLabel} 開始）`
+          : `▼ 下排 ${spec.portrait.lower.label}（移 ${state.octaveShift > 0 ? '+' : ''}${state.octaveShift} 八度）`;
+      midDivider.append(upperTag, lowerTag);
+    }
 
     const lowerFrame = document.createElement('div');
     lowerFrame.className = 'accom-kbd-bevel';
@@ -1522,18 +1560,18 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     const innerStack = document.createElement('div');
     innerStack.className = 'accom-port-stack';
     innerStack.style.width = `${upperCtrl.layout.totalWidth}px`;
-    innerStack.append(upperFrame, chassis, lowerFrame);
+    innerStack.append(upperFrame, midDivider, lowerFrame);
 
     rowsStage.appendChild(innerStack);
     body.append(header, rowsStage);
     updateAllNeedles();
   }
 
-  // 拉桿點擊收合／展開與拖曳調整比例
+  // 拉桿點擊收合／展開與拖曳調整比例（由 handleBtn 與精簡版藍條共用）
   let drag = null;
-  handleBtn.addEventListener('pointerdown', (e) => {
+  function beginDrawerDrag(e, captureEl) {
     e.preventDefault();
-    handleBtn.setPointerCapture?.(e.pointerId);
+    captureEl.setPointerCapture?.(e.pointerId);
     drag = {
       pointerId: e.pointerId,
       startY: e.clientY,
@@ -1541,8 +1579,8 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       lastCollapsed: state.collapsed,
       lastHeight: clampPianoHeight(state.savedHeight ?? state.defaultHeight, state.maxHeight),
     };
-  });
-  handleBtn.addEventListener('pointermove', (e) => {
+  }
+  function moveDrawerDrag(e) {
     if (!drag || drag.pointerId !== e.pointerId) return;
     const deltaY = e.clientY - drag.startY;
     const dist = Math.abs(deltaY);
@@ -1564,8 +1602,8 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       rebuild();
       options.onDrawerDragLive?.({ collapsed: false, height: nextH });
     }
-  });
-  const endHandleDrag = (e) => {
+  }
+  function endDrawerDrag(e) {
     if (!drag || drag.pointerId !== e.pointerId) return;
     const deltaY = e.clientY - drag.startY;
     const dist = Math.abs(deltaY);
@@ -1585,9 +1623,18 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     rebuild();
     options.onDrawerDragLive?.({ collapsed: res.collapsed, height: res.collapsed ? 18 : res.height });
     options.onDrawerChange?.({ collapsed: res.collapsed, height: res.height });
-  };
-  handleBtn.addEventListener('pointerup', endHandleDrag);
-  handleBtn.addEventListener('pointercancel', endHandleDrag);
+  }
+  function bindStripDrag(el) {
+    el.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      // 必須由不會在 rebuild() 被清空的 root 接管指標移動，避免拖曳中斷
+      beginDrawerDrag(e, root);
+    });
+  }
+  root.addEventListener('pointermove', moveDrawerDrag);
+  root.addEventListener('pointerup', endDrawerDrag);
+  root.addEventListener('pointercancel', endDrawerDrag);
+  handleBtn.addEventListener('pointerdown', (e) => beginDrawerDrag(e, root));
 
   let ro = null;
   if (typeof ResizeObserver !== 'undefined') {
