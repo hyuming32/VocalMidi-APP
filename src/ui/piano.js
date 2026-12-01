@@ -1847,6 +1847,9 @@ export function createAccompanimentPiano(mountEl, options = {}) {
           const blackAtMax = Math.max(0, Math.min(fullVisible, 0.61 * fullL - anchorTop));
           const blackRatio = fullVisible > 0 ? blackAtMax / fullVisible : 0.61;
           blackLenPxOpt = keyH * blackRatio;   // 黑鍵長度隨鍵高（keyH）等比例縮放
+        } else {
+          // 對音模式橫拿：白鍵高度上限同樣鎖定 4.8×W，避免拖高後白鍵過長；黑鍵維持 korg 比例隨 keyH 等比縮放
+          keyH = Math.min(keyH, 4.8 * W);
         }
         const ctrl = buildRowSvg({
           lowMidi: spec.landscape.lowMidi,
