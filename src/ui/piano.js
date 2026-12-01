@@ -166,8 +166,8 @@ export function layoutKeyboard(options = {}) {
   };
 }
 
-/** 命中測試：黑鍵優先，否則回傳白鍵 MIDI 編號 */
-export function keyAt(x, y, layout) {
+/** 命中測試：黑鍵優先，否則回傳白鍵 MIDI 編號；enhanced 模式啟用加寬黑鍵與最近中心判定 */
+export function keyAt(x, y, layout, options = {}) {
   if (
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
@@ -179,15 +179,40 @@ export function keyAt(x, y, layout) {
     return null;
   }
 
-  for (const bk of layout.blacks) {
-    if (y <= bk.len && x >= bk.x && x <= bk.x + bk.w) {
-      return bk.midi;
+  if (options?.enhanced) {
+    // 橫向精簡模式：黑鍵命中寬度為繪製寬度的 1.25 倍（置中），多重命中時取中心最近者
+    const candidates = [];
+    for (const bk of layout.blacks) {
+      const cx = bk.x + bk.w / 2;
+      const halfW = (bk.w * 1.25) / 2;
+      if (y <= bk.len && x >= cx - halfW && x <= cx + halfW) {
+        candidates.push({ midi: bk.midi, dist: Math.abs(x - cx), isBlack: true });
+      }
     }
-  }
+    for (const wk of layout.whites) {
+      if (y <= wk.len && x >= wk.x && x <= wk.x + wk.w) {
+        const cx = wk.x + wk.w / 2;
+        candidates.push({ midi: wk.midi, dist: Math.abs(x - cx), isBlack: false });
+      }
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (Math.abs(a.dist - b.dist) > 0.001) return a.dist - b.dist;
+        return a.isBlack === b.isBlack ? 0 : a.isBlack ? -1 : 1;
+      });
+      return candidates[0].midi;
+    }
+  } else {
+    for (const bk of layout.blacks) {
+      if (y <= bk.len && x >= bk.x && x <= bk.x + bk.w) {
+        return bk.midi;
+      }
+    }
 
-  for (const wk of layout.whites) {
-    if (y <= wk.len && x >= wk.x && x <= wk.x + wk.w) {
-      return wk.midi;
+    for (const wk of layout.whites) {
+      if (y <= wk.len && x >= wk.x && x <= wk.x + wk.w) {
+        return wk.midi;
+      }
     }
   }
 
@@ -196,6 +221,33 @@ export function keyAt(x, y, layout) {
     Math.max(0, Math.floor(x / layout.W)),
   );
   return layout.whites[slotIdx]?.midi ?? null;
+}
+
+/**
+ * 滑動遲滯檢查（僅供橫向精簡模式使用）：
+ * 手指必須越過目前按鍵邊界至少 hystX / hystY，才允許切換到 nextMidi，避免邊界抖動。
+ */
+function shouldKeepCurrentKey(x, y, curMidi, nextMidi, layout, hystX, hystY) {
+  if (curMidi === null || nextMidi === null || curMidi === nextMidi) return true;
+  if (isBlackMidi(curMidi)) {
+    const bk = layout.blacks.find((b) => b.midi === curMidi);
+    if (!bk) return false;
+    const cx = bk.x + bk.w / 2;
+    const halfW = (bk.w * 1.25) / 2;
+    return y <= bk.len + hystY && x >= cx - halfW - hystX && x <= cx + halfW + hystX;
+  }
+  const wk = layout.whites.find((w) => w.midi === curMidi);
+  if (!wk) return false;
+  if (isBlackMidi(nextMidi)) {
+    const bk = layout.blacks.find((b) => b.midi === nextMidi);
+    if (!bk) return false;
+    const cx = bk.x + bk.w / 2;
+    const halfW = (bk.w * 1.25) / 2;
+    // 從白鍵滑入黑鍵時，須深入黑鍵邊界 >= hystX 才切換
+    const deepInBlack = x >= cx - halfW + hystX && x <= cx + halfW - hystX && y <= bk.len;
+    return !deepInBlack;
+  }
+  return x >= wk.x - hystX && x <= wk.x + wk.w + hystX;
 }
 
 function integerKeyCenterX(midi, layout) {
@@ -985,7 +1037,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     showCLabels: options.showCLabels !== undefined ? Boolean(options.showCLabels) : true,
     collapsed: Boolean(options.collapsed),
     isLandscape: Boolean(options.isLandscape),
-    compactPortrait: Boolean(options.compactPortrait),
+    compactStrip: Boolean(options.compactStrip ?? options.compactPortrait),
     defaultHeight: options.defaultHeight || (options.isLandscape ? 118 : 264),
     maxHeight: options.maxHeight || (options.isLandscape ? 180 : 380),
     savedHeight: options.expandedHeight ?? null,
@@ -1022,18 +1074,40 @@ export function createAccompanimentPiano(mountEl, options = {}) {
   const pressedMidis = new Set();
   const activePointers = new Map(); // pointerId -> { rowCtrl, midi }
   let containerWidth = 350;
+  let noteReadoutEl = null;
+  let noteReadoutText = '';
+  let noteReadoutTimer = null;
+
+  function setNoteReadout(text) {
+    noteReadoutText = text;
+    if (noteReadoutEl) {
+      noteReadoutEl.textContent = text;
+      noteReadoutEl.classList.toggle('is-active', Boolean(text));
+    }
+  }
+
+  function isCompactLandscape() {
+    return state.compactStrip && state.isLandscape;
+  }
+
+  function getCompactLandscapeWhites(widthPx) {
+    return Math.max(14, Math.min(21, Math.round(Math.max(200, widthPx) / 44)));
+  }
 
   function getRangeSpec() {
+    const customLandscapeWhites = isCompactLandscape()
+      ? getCompactLandscapeWhites(containerWidth)
+      : undefined;
     return computeAccompanimentRange({
       rangeName: state.rangeName,
       myRange: state.myRange,
       octaveShift: state.octaveShift,
+      landscapeWhites: customLandscapeWhites,
     });
   }
 
   function updateHandleText() {
-    const isCompactPort = state.compactPortrait && !state.isLandscape;
-    handleBtn.style.display = isCompactPort ? 'none' : '';
+    handleBtn.style.display = state.compactStrip ? 'none' : '';
     const c = state.collapsed;
     pill.classList.toggle('is-collapsed', c);
     handleHint.textContent = c ? '往上拉展開鋼琴' : '拖曳調整上下比例・往下拉到底收合';
@@ -1117,9 +1191,15 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       synth.noteOff(m);
     }
     activePointers.clear();
+    clearTimeout(noteReadoutTimer);
+    noteReadoutTimer = null;
+    setNoteReadout('');
   }
 
   function pressMidi(midi) {
+    clearTimeout(noteReadoutTimer);
+    noteReadoutTimer = null;
+    setNoteReadout(noteName(midi));
     if (!pressedMidis.has(midi)) {
       pressedMidis.add(midi);
       for (const ctrl of rowControllers) styleRowKey(ctrl, midi);
@@ -1139,9 +1219,19 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       for (const ctrl of rowControllers) styleRowKey(ctrl, midi);
       synth.noteOff(midi);
     }
+    if (pressedMidis.size === 0) {
+      clearTimeout(noteReadoutTimer);
+      noteReadoutTimer = setTimeout(() => {
+        noteReadoutTimer = null;
+        if (pressedMidis.size === 0) setNoteReadout('');
+      }, 600);
+    } else {
+      const remaining = [...pressedMidis];
+      setNoteReadout(noteName(remaining[remaining.length - 1]));
+    }
   }
 
-  function buildRowSvg({ lowMidi, highMidi, W, height, collapsed, ariaLabel }) {
+  function buildRowSvg({ lowMidi, highMidi, W, height, collapsed, ariaLabel, enhancedHit = false, maxLabelFont = 10 }) {
     const layout = layoutKeyboard({
       lowMidi,
       highMidi,
@@ -1205,7 +1295,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
           x: wk.x + wk.w / 2,
           y: wk.len - shadowH - 5,
           'text-anchor': 'middle',
-          'font-size': Math.min(10, Math.max(8, W * 0.3)),
+          'font-size': Math.min(maxLabelFont, Math.max(8, W * (enhancedHit ? 0.28 : 0.3))),
           'font-weight': '700',
           fill: isC4 ? '#1d4ed8' : isLeftmostNonC ? '#b45309' : '#5f6470',
           'pointer-events': 'none',
@@ -1284,19 +1374,24 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     for (const m of keyNodes.keys()) styleRowKey(ctrl, m);
 
     if (!collapsed) {
-      const midiFromPointer = (e) => {
+      const pointerCoords = (e) => {
         const rect = svg.getBoundingClientRect();
         const scaleX = rect.width > 0 ? layout.totalWidth / rect.width : 1;
         const scaleY = rect.height > 0 ? svgH / rect.height : 1;
-        const x = (e.clientX - rect.left) * scaleX;
-        const y = (e.clientY - rect.top) * scaleY;
-        return keyAt(x, y, layout);
+        return {
+          x: (e.clientX - rect.left) * scaleX,
+          y: (e.clientY - rect.top) * scaleY,
+          scaleX,
+          scaleY,
+        };
       };
+      const hitOpts = enhancedHit ? { enhanced: true } : undefined;
       svg.style.touchAction = 'none';
       svg.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         svg.setPointerCapture?.(e.pointerId);
-        const midi = midiFromPointer(e);
+        const { x, y } = pointerCoords(e);
+        const midi = keyAt(x, y, layout, hitOpts);
         if (midi !== null) {
           activePointers.set(e.pointerId, { ctrl, midi });
           pressMidi(midi);
@@ -1305,8 +1400,16 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       svg.addEventListener('pointermove', (e) => {
         const cur = activePointers.get(e.pointerId);
         if (!cur || cur.ctrl !== ctrl) return;
-        const nextMidi = midiFromPointer(e);
+        const { x, y, scaleX, scaleY } = pointerCoords(e);
+        const nextMidi = keyAt(x, y, layout, hitOpts);
         if (nextMidi === cur.midi) return;
+        if (
+          enhancedHit &&
+          nextMidi !== null &&
+          shouldKeepCurrentKey(x, y, cur.midi, nextMidi, layout, 4 * scaleX, 4 * scaleY)
+        ) {
+          return;
+        }
         const prevMidi = cur.midi;
         if (nextMidi !== null) {
           cur.midi = nextMidi;
@@ -1381,13 +1484,16 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     containerWidth = root.clientWidth || mountEl.clientWidth || (state.isLandscape ? 804 : 350);
     updateHandleText();
     rowControllers = [];
+    noteReadoutEl = null;
     body.innerHTML = '';
 
     const spec = getRangeSpec();
-    const isCompactPort = state.compactPortrait && !state.isLandscape;
+    const isCompact = state.compactStrip;
+    const isCompactLand = isCompact && state.isLandscape;
+    const isCompactPort = isCompact && !state.isLandscape;
 
     if (state.collapsed) {
-      body.className = isCompactPort ? 'accom-body is-collapsed is-compact' : 'accom-body is-collapsed';
+      body.className = isCompact ? 'accom-body is-collapsed is-compact' : 'accom-body is-collapsed';
       const range = state.isLandscape ? spec.landscape : spec.portrait;
       const whiteCount = state.isLandscape ? spec.landscapeWhites : spec.perRowWhites * 2;
       const W = Math.max(8, containerWidth / Math.max(1, whiteCount));
@@ -1401,8 +1507,8 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       });
       rowControllers.push(ctrl);
       const miniWrap = document.createElement('div');
-      miniWrap.className = isCompactPort ? 'accom-mini-strip is-compact' : 'accom-mini-strip';
-      if (isCompactPort) {
+      miniWrap.className = isCompact ? 'accom-mini-strip is-compact' : 'accom-mini-strip';
+      if (isCompact) {
         const grip = document.createElement('span');
         grip.className = 'accom-strip-grip';
         grip.setAttribute('aria-hidden', 'true');
@@ -1419,6 +1525,66 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     const totalH = clampPianoHeight(state.savedHeight ?? state.defaultHeight, state.maxHeight);
 
     if (state.isLandscape) {
+      if (isCompactLand) {
+        body.className = 'accom-body is-landscape is-compact';
+
+        const header = document.createElement('div');
+        header.className = 'accom-port-header is-compact is-land-strip';
+        const grip = document.createElement('span');
+        grip.className = 'accom-strip-grip';
+        grip.setAttribute('aria-hidden', 'true');
+
+        const { downBtn, upBtn } = makeOctaveButtons(spec);
+        const rangeSpan = document.createElement('span');
+        rangeSpan.className = 'accom-range-text';
+        rangeSpan.textContent = spec.landscape.label;
+
+        const subSpan = document.createElement('span');
+        subSpan.className = 'accom-port-title';
+        subSpan.textContent =
+          state.octaveShift === 0
+            ? '從最低音開始'
+            : `移 ${state.octaveShift > 0 ? '+' : ''}${state.octaveShift} 八度`;
+
+        const soundBtn = makeSoundBtn();
+
+        noteReadoutEl = document.createElement('span');
+        noteReadoutEl.className = `accom-note-readout${noteReadoutText ? ' is-active' : ''}`;
+        noteReadoutEl.textContent = noteReadoutText;
+        noteReadoutEl.setAttribute('aria-live', 'polite');
+
+        const centerWrap = document.createElement('div');
+        centerWrap.className = 'accom-strip-center';
+        centerWrap.append(rangeSpan, subSpan, soundBtn, noteReadoutEl);
+        header.append(grip, downBtn, centerWrap, upBtn);
+        bindStripDrag(header);
+
+        const keysAvailW = Math.max(200, containerWidth);
+        const W = keysAvailW / spec.landscapeWhites;
+        const stripH = 28;
+        const bevelTop = 3;
+        const keyH = Math.max(44, totalH - stripH - bevelTop);
+        const ctrl = buildRowSvg({
+          lowMidi: spec.landscape.lowMidi,
+          highMidi: spec.landscape.highMidi,
+          W,
+          height: keyH,
+          collapsed: false,
+          ariaLabel: `鋼琴 ${spec.landscape.label}`,
+          enhancedHit: true,
+          maxLabelFont: 12,
+        });
+        rowControllers.push(ctrl);
+
+        const frame = document.createElement('div');
+        frame.className = 'accom-kbd-bevel';
+        frame.appendChild(ctrl.svg);
+
+        body.append(header, frame);
+        updateAllNeedles();
+        return;
+      }
+
       body.className = 'accom-body is-landscape';
       const sideCol = document.createElement('div');
       sideCol.className = 'accom-land-side';
@@ -1686,6 +1852,13 @@ export function createAccompanimentPiano(mountEl, options = {}) {
           dirty = true;
         }
       }
+      if (patch.compactStrip !== undefined || patch.compactPortrait !== undefined) {
+        const nextCompact = Boolean(patch.compactStrip ?? patch.compactPortrait);
+        if (nextCompact !== state.compactStrip) {
+          state.compactStrip = nextCompact;
+          dirty = true;
+        }
+      }
       if (patch.expandedHeight !== undefined && patch.expandedHeight !== state.savedHeight) {
         state.savedHeight = patch.expandedHeight;
         dirty = true;
@@ -1702,6 +1875,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
     dispose() {
       releaseAllPressedKeys();
+      clearTimeout(noteReadoutTimer);
       if (ro) ro.disconnect();
       synth.dispose();
     },
