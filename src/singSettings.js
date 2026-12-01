@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   pianoDrawer: {
     recordPortrait: null,
     recordLandscape: null,
+    recordLandscape2: null,
     editPortrait: null,
     editLandscape: null,
   },
@@ -190,6 +191,7 @@ function normalizePianoDrawer(raw) {
   return {
     recordPortrait: normalizeDrawerEntry(src.recordPortrait),
     recordLandscape: normalizeDrawerEntry(src.recordLandscape),
+    recordLandscape2: normalizeDrawerEntry(src.recordLandscape2),
     editPortrait: normalizeDrawerEntry(src.editPortrait),
     editLandscape: normalizeDrawerEntry(src.editLandscape),
   };

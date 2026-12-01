@@ -1048,6 +1048,12 @@ button:disabled {
     gap: 6px;
   }
 
+  /* body 已有安全區內距，錄音頁高度要扣掉，否則底部會被推到 Home 指示條下面 */
+  .page-record {
+    height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    padding-bottom: 0; /* 底部已有 Home 指示條的安全區，不再多留 */
+  }
+
   .portrait-only {
     display: none !important;
   }
@@ -1107,7 +1113,7 @@ button:disabled {
     display: flex;
     gap: 12px;
     flex: 1;
-    min-height: 0;
+    min-height: 164px; /* 捲簾＋錄音區保底高度，鍵盤不能再往上蓋 */
     align-items: stretch;
     order: 2;
   }
@@ -1168,8 +1174,10 @@ button:disabled {
     width: 150px;
   }
 
-  .rec-piano-mount {
+  .page-record .rec-piano-mount {
     order: 3;
+    margin-left: -20px;
+    margin-right: -20px;
   }
 
   /* 編輯頁橫拿：頂列單排控制、捲簾佔滿中央、選音符浮出工具列 */
@@ -1890,6 +1898,46 @@ button:disabled {
   align-items: center;
   gap: 6px;
   padding: 6px;
+}
+/* 錄音頁橫向精簡模式：上方單條控制列＋滿版琴鍵，不影響 #edit 頁 */
+.accom-body.is-landscape.is-compact {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border-radius: 8px;
+}
+.accom-body.is-landscape.is-compact .accom-kbd-bevel {
+  border-radius: 0 0 8px 8px;
+  border-top-width: 3px;
+  width: 100%;
+}
+.accom-port-header.is-compact.is-land-strip {
+  height: 28px;
+  min-height: 28px;
+  padding: 2px 4px 0;
+}
+.accom-port-header.is-compact.is-land-strip .accom-oct-btn {
+  width: 44px;
+  min-width: 44px;
+  height: 24px;
+  min-height: 24px;
+}
+.accom-port-header.is-compact.is-land-strip .accom-sound-btn {
+  width: 34px;
+  min-width: 34px;
+  height: 22px;
+  min-height: 22px;
+}
+.accom-note-readout {
+  min-width: 34px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: #facc15;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .accom-land-side {
   width: 92px;
