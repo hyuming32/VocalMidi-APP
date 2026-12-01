@@ -2762,3 +2762,29 @@ button:disabled {
     padding: 10px 12px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16); min-width: 210px;
   }
 }
+
+/* ===== 伴奏琴藍條音域提示標籤 ===== */
+.accom-range-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  line-height: 1.2;
+  padding: 2px 9px;
+  border-radius: 10px;
+  min-height: 22px;
+  border: none;
+  white-space: nowrap;
+}
+.accom-range-chip.is-action {
+  background: #FAEEDA;
+  color: #633806;
+  cursor: pointer;
+}
+.accom-range-chip.is-mine {
+  background: #EEEDFE;
+  color: #3C3489;
+}

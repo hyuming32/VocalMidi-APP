@@ -1592,6 +1592,20 @@ function renderRangeTest(seq) {
   let kbdCtrl = null;
   let disposed = false;
 
+  const returnToRecord = (() => {
+    try {
+      return sessionStorage.getItem('vocalmidi.returnAfterRange') === 'record';
+    } catch {
+      return false;
+    }
+  })();
+  const closeHref = returnToRecord ? '#record' : '#range';
+  const clearReturnFlag = () => {
+    try {
+      sessionStorage.removeItem('vocalmidi.returnAfterRange');
+    } catch {}
+  };
+
   function fmtRangeText(lo, hi) {
     if (hi === null || hi === lo) return `${noteName(lo)}（1 個音）`;
     return `${noteName(lo)}–${noteName(hi)}（共 ${hi - lo} 個半音）`;
@@ -1911,7 +1925,7 @@ function renderRangeTest(seq) {
 
     const headerHtml = `<div class="topbar">
       <h1 style="margin:0;font-size:20px;font-weight:700;flex:1">試唱測音域</h1>
-      <a href="#range" id="range-test-close-btn" class="icon-btn" style="margin-right:-10px" aria-label="關閉">${SVG_ICONS.close}</a>
+      <a href="${closeHref}" id="range-test-close-btn" class="icon-btn" style="margin-right:-10px" aria-label="關閉">${SVG_ICONS.close}</a>
     </div>`;
 
     if (phase === 'confirm' && low !== null) {
@@ -1994,7 +2008,8 @@ function renderRangeTest(seq) {
             pianoOctaveShift: 0,
           });
         }
-        navigate('range');
+        clearReturnFlag();
+        navigate(returnToRecord ? 'record' : 'range');
       });
       return;
     }
@@ -2167,6 +2182,7 @@ function renderRangeTest(seq) {
 
   return () => {
     disposed = true;
+    clearReturnFlag();
     void stopCapture();
   };
 }
@@ -2638,6 +2654,12 @@ async function renderRecord(seq) {
     return { base: avail, defaultHeight, maxHeight };
   }
 
+  const computeRangeHint = () => {
+    if (recState !== 'ready') return null;
+    if (!settings.myRange) return 'measure';
+    return settings.rangeName === MY_RANGE_NAME ? 'mine' : 'use-mine';
+  };
+
   applyPlayModeClass();
   const initDrawer = getDrawerPref();
   const initCfg = getPianoHeightConfig();
@@ -2653,6 +2675,26 @@ async function renderRecord(seq) {
     compactPortrait: true,
     playModePortrait: settings.pianoPlayMode.portrait,
     playModeLandscape: settings.pianoPlayMode.landscape,
+    rangeHint: computeRangeHint(),
+    onRangeHintClick(kind) {
+      if (kind === 'use-mine' && settings.myRange) {
+        settings = updateSettings({ rangeName: MY_RANGE_NAME, pianoOctaveShift: 0 });
+        pianoCtrl.setOptions({
+          rangeName: MY_RANGE_NAME,
+          myRange: settings.myRange,
+          octaveShift: 0,
+          rangeHint: computeRangeHint(),
+        });
+        const lo = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[0] : settings.myRange.low;
+        const hi = Array.isArray(settings.myRange.raw) ? settings.myRange.raw[1] : settings.myRange.high;
+        pianoCtrl.showTip(`已改用我的音域 ${noteName(lo)}–${noteName(hi)}`);
+      } else if (kind === 'measure') {
+        try {
+          sessionStorage.setItem('vocalmidi.returnAfterRange', 'record');
+        } catch {}
+        navigate('range-test');
+      }
+    },
     onPlayModeChange({ isLandscape, playMode }) {
       settings = updateSettings({ pianoPlayMode: { [isLandscape ? 'landscape' : 'portrait']: playMode } });
       applyPlayModeClass();
@@ -2885,6 +2927,7 @@ async function renderRecord(seq) {
 
   function renderStateChrome() {
     const isLand = landQuery.matches;
+    pianoCtrl.setOptions({ rangeHint: computeRangeHint() });
     gateRowEl.classList.toggle('hidden', recState === 'recording');
     gateBtnEl.textContent = isLand ? '校正環境噪音' : '校正';
     if (recState === 'recording' && noiseRun?.active) {
@@ -3164,6 +3207,7 @@ async function renderRecord(seq) {
     const cfg = getPianoHeightConfig();
     pianoCtrl.setOptions({
       isLandscape: landQuery.matches,
+      rangeHint: computeRangeHint(),
       collapsed: pref ? pref.collapsed : false,
       defaultHeight: cfg.defaultHeight,
       maxHeight: cfg.maxHeight,

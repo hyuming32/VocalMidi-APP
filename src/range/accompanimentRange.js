@@ -82,13 +82,39 @@ export function resolveBaseVoiceTarget({ rangeName = '完整 C2–C6', myRange =
   };
 }
 
+/** 取得白鍵在 88 鍵鋼琴（A0=21 .. C8=108）中的 0-based 索引 */
+function whiteIndex(midi) {
+  const w = snapDownToWhite(midi);
+  if (w <= 21) return 0;
+  if (w >= 108) return 51;
+  return countWhiteKeys(21, w) - 1;
+}
+
+/** 計算置中於 [targetLow, targetHigh] 的 N 個白鍵視窗起迄 MIDI（含八度偏移與 A0..C8 邊界夾緊） */
+function computeCenteredWindow(targetLow, targetHigh, whiteCount, shift) {
+  const totalWhites = 52; // A0 (21) .. C8 (108)
+  const n = Math.max(1, Math.min(totalWhites, Math.round(whiteCount)));
+  const lowW = whiteIndex(snapDownToWhite(targetLow));
+  const highW = whiteIndex(snapUpToWhite(targetHigh));
+  const span = highW - lowW + 1;
+  const extra = n - span;
+  const startW = lowW - Math.ceil(extra / 2) + shift * 7;
+  const clampedStartW = Math.max(0, Math.min(totalWhites - n, startW));
+  const lowMidi = nthWhiteFrom(21, clampedStartW);
+  const highMidi = nthWhiteFrom(lowMidi, n - 1);
+  return { lowMidi, highMidi };
+}
+
 /**
  * 計算伴奏琴直拿（雙排）與橫拿（單排）的實際鍵盤範圍。
  * @param {{
  *   rangeName?: string,
  *   myRange?: { low: number, high: number, raw?: [number, number] } | null,
  *   octaveShift?: number,
- *   landscapeWhites?: number
+ *   landscapeWhites?: number,
+ *   perRowWhites?: number,
+ *   centerLandscape?: boolean,
+ *   centerPortrait?: boolean
  * }} [opts]
  */
 export function computeAccompanimentRange({
@@ -97,6 +123,8 @@ export function computeAccompanimentRange({
   octaveShift = 0,
   landscapeWhites: customLandscapeWhites = undefined,
   perRowWhites: customPerRowWhites = undefined,
+  centerLandscape = false,
+  centerPortrait = false,
 } = {}) {
   const { targetLow, targetHigh, baseStartWhite, baseStartLabel } = resolveBaseVoiceTarget({
     rangeName,
@@ -105,7 +133,7 @@ export function computeAccompanimentRange({
 
   const endWhite = snapUpToWhite(Math.max(baseStartWhite, targetHigh));
   const neededWhites = Math.max(1, countWhiteKeys(baseStartWhite, endWhite));
-  // 直拿每排白鍵數：外部指定時（例如「好彈鍵盤」每排 8 鍵）優先採用
+  // 直拿每排白鍵數：外部指定時（例如「好彈鍵盤」每排 7 鍵）優先採用
   const perRowWhites =
     Number.isFinite(customPerRowWhites) && customPerRowWhites > 0
       ? Math.round(customPerRowWhites)
@@ -119,15 +147,35 @@ export function computeAccompanimentRange({
   const shift = Math.round(octaveShift || 0);
   const shiftSemis = shift * 12;
 
-  const pLowerLow = baseStartWhite + shiftSemis;
-  const pLowerHigh = nthWhiteFrom(pLowerLow, perRowWhites - 1);
-  const pUpperLow = nextWhiteAfter(pLowerHigh);
-  const pUpperHigh = nthWhiteFrom(pUpperLow, perRowWhites - 1);
+  let pLowerLow;
+  let pLowerHigh;
+  let pUpperLow;
+  let pUpperHigh;
+  if (centerPortrait) {
+    const pWin = computeCenteredWindow(targetLow, targetHigh, perRowWhites * 2, shift);
+    pLowerLow = pWin.lowMidi;
+    pLowerHigh = nthWhiteFrom(pLowerLow, perRowWhites - 1);
+    pUpperLow = nextWhiteAfter(pLowerHigh);
+    pUpperHigh = nthWhiteFrom(pUpperLow, perRowWhites - 1);
+  } else {
+    pLowerLow = baseStartWhite + shiftSemis;
+    pLowerHigh = nthWhiteFrom(pLowerLow, perRowWhites - 1);
+    pUpperLow = nextWhiteAfter(pLowerHigh);
+    pUpperHigh = nthWhiteFrom(pUpperLow, perRowWhites - 1);
+  }
 
-  const lLow = baseStartWhite + shiftSemis;
-  const lHigh = nthWhiteFrom(lLow, landscapeWhites - 1);
+  let lLow;
+  let lHigh;
+  if (centerLandscape) {
+    const lWin = computeCenteredWindow(targetLow, targetHigh, landscapeWhites, shift);
+    lLow = lWin.lowMidi;
+    lHigh = lWin.highMidi;
+  } else {
+    lLow = baseStartWhite + shiftSemis;
+    lHigh = nthWhiteFrom(lLow, landscapeWhites - 1);
+  }
 
-  const canShiftDown = pLowerLow - 12 >= 21; // A0
+  const canShiftDown = Math.min(pLowerLow, lLow) - 12 >= 21; // A0
   const canShiftUp = Math.max(pUpperHigh, lHigh) + 12 <= 108; // C8
 
   return {

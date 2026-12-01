@@ -1044,6 +1044,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     // 好彈鍵盤（白鍵較寬：直拿每排 8 鍵約 46px、橫拿約 54px）；直拿／橫拿各自記住
     playModePortrait: Boolean(options.playModePortrait),
     playModeLandscape: Boolean(options.playModeLandscape),
+    rangeHint: options.rangeHint ?? null,
     defaultHeight: options.defaultHeight || (options.isLandscape ? 118 : 264),
     maxHeight: options.maxHeight || (options.isLandscape ? 180 : 380),
     savedHeight: options.expandedHeight ?? null,
@@ -1115,6 +1116,8 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       octaveShift: state.octaveShift,
       landscapeWhites: customLandscapeWhites,
       perRowWhites: state.compactStrip && !state.isLandscape && isPlayMode() ? 7 : undefined,
+      centerLandscape: state.compactStrip,
+      centerPortrait: state.compactStrip && isPlayMode(),
     });
   }
 
@@ -1510,6 +1513,41 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     modeTipTimer = setTimeout(() => tip.classList.remove('is-show'), 1400);
   }
 
+  function formatShiftText() {
+    return `移 ${state.octaveShift > 0 ? '+' : ''}${state.octaveShift} 八度`;
+  }
+
+  /** 建立藍條中央的音域提示標籤（按鈕或純標籤），若為 null 則回退為預設文字 */
+  function makeRangeHintEl(fallbackText) {
+    const hint = state.rangeHint;
+    if (hint === 'measure' || hint === 'use-mine') {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'accom-range-chip is-action';
+      chip.textContent = hint === 'measure' ? '測音域 ›' : '用我的音域 ›';
+      chip.addEventListener('click', () => {
+        options.onRangeHintClick?.(hint);
+      });
+      return chip;
+    }
+    if (hint === 'mine') {
+      if (state.octaveShift !== 0) {
+        const span = document.createElement('span');
+        span.className = 'accom-port-title';
+        span.textContent = formatShiftText();
+        return span;
+      }
+      const chip = document.createElement('span');
+      chip.className = 'accom-range-chip is-mine';
+      chip.textContent = '我的音域';
+      return chip;
+    }
+    const span = document.createElement('span');
+    span.className = 'accom-port-title';
+    span.textContent = fallbackText;
+    return span;
+  }
+
   function makeModeBtn() {
     const on = isPlayMode();
     const btn = document.createElement('button');
@@ -1590,12 +1628,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
         rangeSpan.className = 'accom-range-text';
         rangeSpan.textContent = spec.landscape.label;
 
-        const subSpan = document.createElement('span');
-        subSpan.className = 'accom-port-title';
-        subSpan.textContent =
-          state.octaveShift === 0
-            ? '從最低音開始'
-            : `移 ${state.octaveShift > 0 ? '+' : ''}${state.octaveShift} 八度`;
+        const subEl = makeRangeHintEl(state.octaveShift === 0 ? '音域置中' : formatShiftText());
 
         const soundBtn = makeSoundBtn();
 
@@ -1606,7 +1639,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
         const centerWrap = document.createElement('div');
         centerWrap.className = 'accom-strip-center';
-        centerWrap.append(makeModeBtn(), rangeSpan, subSpan, soundBtn, noteReadoutEl);
+        centerWrap.append(makeModeBtn(), rangeSpan, subEl, soundBtn, noteReadoutEl);
         header.append(grip, downBtn, centerWrap, upBtn);
         bindStripDrag(header);
 
@@ -1689,9 +1722,6 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     const rangeText = document.createElement('span');
     rangeText.className = 'accom-range-text';
     rangeText.textContent = spec.portrait.label;
-    const titleSpan = document.createElement('span');
-    titleSpan.className = 'accom-port-title';
-    titleSpan.textContent = '伴奏琴';
     const soundBtn = makeSoundBtn();
 
     if (isCompactPort) {
@@ -1701,11 +1731,14 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       grip.setAttribute('aria-hidden', 'true');
       const centerWrap = document.createElement('div');
       centerWrap.className = 'accom-strip-center';
-      centerWrap.append(makeModeBtn(), rangeText, titleSpan, soundBtn);
+      centerWrap.append(makeModeBtn(), rangeText, makeRangeHintEl('伴奏琴'), soundBtn);
       header.append(grip, downBtn, centerWrap, upBtn);
       bindStripDrag(header);
     } else {
       header.className = 'accom-port-header';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'accom-port-title';
+      titleSpan.textContent = '伴奏琴';
       const octWrap = document.createElement('div');
       octWrap.className = 'accom-oct-row';
       rangeText.style.minWidth = '64px';
@@ -1895,6 +1928,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
         'showCLabels',
         'collapsed',
         'isLandscape',
+        'rangeHint',
         'defaultHeight',
         'maxHeight',
       ]) {
@@ -1928,6 +1962,10 @@ export function createAccompanimentPiano(mountEl, options = {}) {
 
     resize() {
       rebuild();
+    },
+
+    showTip(text) {
+      showModeTip(text);
     },
 
     dispose() {
