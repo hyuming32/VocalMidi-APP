@@ -2849,13 +2849,14 @@ async function renderRecord(seq) {
       const tall = isTallLandscape();
       const LAND_MIDDLE_MIN = !tall && play ? 168 : 164;
       const avail = getLandscapeAvailForPitchAndPiano();
-      const maxHeight = Math.max(90, avail - LAND_MIDDLE_MIN);
+      let maxHeight = Math.max(90, avail - LAND_MIDDLE_MIN);
       let defaultHeight;
       if (tall) {
         if (play) {
           const estW = document.getElementById('rec-piano-mount')?.clientWidth || window.innerWidth || 1024;
           const wEst = estW / Math.max(8, Math.round(estW / 65));
-          defaultHeight = Math.min(maxHeight, 44 + 3 + Math.round(4.8 * wEst));
+          maxHeight = Math.max(90, Math.min(maxHeight, 44 + 3 + Math.round(4.8 * wEst)));
+          defaultHeight = maxHeight;
         } else {
           defaultHeight = Math.min(maxHeight, 28 + 3 + 180);
         }

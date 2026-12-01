@@ -1832,16 +1832,19 @@ export function createAccompanimentPiano(mountEl, options = {}) {
         const W = keysAvailW / spec.landscapeWhites;
         const stripH = gbPlay && tall ? 44 : 28;
         const bevelTop = 3;
-        const keyH = Math.max(44, totalH - stripH - bevelTop);
+        let keyH = Math.max(44, totalH - stripH - bevelTop);
         let blackWidthOpt;
         let blackLenPxOpt;
         if (gbPlay) {
-          // GarageBand 尺寸：白鍵全長 4.8×W，黑鍵寬 0.57×W、長 0.61×L，視窗底端固定在 cropBottom×L
+          // GarageBand 尺寸：白鍵全長 4.8×W，黑鍵寬 0.57×W、長 0.61×L
+          // 依 maxHeight 固定可視視窗上緣 anchorTop；拖短時保持比例整組往下推（裁掉底部）
           const fullL = 4.8 * W;
-          const cropBottom = tall ? 1.0 : 0.80;
-          const cropTop = Math.max(0, cropBottom * fullL - keyH);
+          const maxKeyH = Math.max(44, state.maxHeight - stripH - bevelTop);
+          const fullVisible = tall ? fullL : Math.min(maxKeyH, 0.80 * fullL);
+          const anchorTop = tall ? 0 : 0.80 * fullL - fullVisible;
+          keyH = Math.min(keyH, fullVisible);
           blackWidthOpt = 0.57;
-          blackLenPxOpt = Math.max(0, 0.61 * fullL - cropTop);
+          blackLenPxOpt = Math.max(0, Math.min(keyH, 0.61 * fullL - anchorTop));
         }
         const ctrl = buildRowSvg({
           lowMidi: spec.landscape.lowMidi,
