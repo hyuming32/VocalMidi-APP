@@ -122,8 +122,11 @@ async function createSharedAudioContext() {
     throw new Error('此瀏覽器不支援 Web Audio API');
   }
   const ctx = new AudioCtx({ latencyHint: 'interactive' });
-  if (ctx.state === 'suspended') {
-    await ctx.resume();
+  if (ctx.state !== 'running') {
+    // iOS：不是由點擊直接觸發時 resume() 可能一直不回應，最多等 800ms；之後由畫面上的點擊解鎖（unlockAudio）
+    try {
+      await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 800))]);
+    } catch { /* 交給點擊解鎖 */ }
   }
   await ctx.audioWorklet.addModule(CAPTURE_WORKLET_URL.href);
   return ctx;
@@ -204,6 +207,20 @@ export class SingRecorder {
    *   onInterrupted?: (result: object) => void,
    * }} [options]
    */
+  /** 音訊是否還沒啟動（iOS 需要使用者點一下畫面才會開始跑） */
+  get audioSuspended() {
+    return Boolean(this.ctx) && this.ctx.state !== 'running' && this.ctx.state !== 'closed';
+  }
+
+  /** 在使用者點擊時呼叫：恢復被 iOS 暫停的音訊，回傳是否已在運作 */
+  async unlockAudio() {
+    if (!this.ctx || this.ctx.state === 'closed') return false;
+    if (this.ctx.state !== 'running') {
+      try { await this.ctx.resume(); } catch { /* ignore */ }
+    }
+    return this.ctx.state === 'running';
+  }
+
   /** 更新即時音高的噪音門檻（環境噪音校正後呼叫） */
   setGateDb(gateDb) {
     if (!Number.isFinite(gateDb)) return;

@@ -3102,6 +3102,41 @@ async function renderRecord(seq) {
 
   renderStateChrome();
 
+  let audioUnlockBound = false;
+  let audioHintShown = false;
+  const onDocPointerDownForAudio = () => {
+    if (disposed || seq !== renderSeq || !recorder.audioSuspended) return;
+    void recorder.unlockAudio().then((ok) => {
+      if (!ok || disposed || seq !== renderSeq) return;
+      if (audioHintShown) {
+        audioHintShown = false;
+        showGate();
+      }
+      if (!loadSettings().noiseCalibrated) startNoiseCalibration();
+    });
+  };
+  function watchAudioUnlock() {
+    if (!audioUnlockBound) {
+      audioUnlockBound = true;
+      document.addEventListener('pointerdown', onDocPointerDownForAudio, true);
+      document.addEventListener('touchend', onDocPointerDownForAudio, true);
+      // 切到背景再回來時 iOS 也可能把音訊暫停
+      if (recorder.ctx) {
+        recorder.ctx.addEventListener('statechange', () => {
+          if (disposed || seq !== renderSeq) return;
+          if (recorder.audioSuspended && !audioHintShown) {
+            audioHintShown = true;
+            showGate('點一下畫面開始偵測音高', 'error');
+          }
+        });
+      }
+    }
+    if (recorder.audioSuspended && !audioHintShown) {
+      audioHintShown = true;
+      showGate('點一下畫面開始偵測音高', 'error');
+    }
+  }
+
   previewReadyPromise = (async () => {
     try {
       await recorder.openPreview({
@@ -3159,7 +3194,9 @@ async function renderRecord(seq) {
       }
       const viewRec = document.getElementById('view-record');
       if (viewRec) viewRec.dataset.micReady = '1';
-      if (!loadSettings().noiseCalibrated) startNoiseCalibration();
+      // iOS 直接開到錄音頁（沒經過點擊）時音訊會被暫停：音高線、對音線、亮鍵都不會動，提示點一下畫面
+      watchAudioUnlock();
+      if (!loadSettings().noiseCalibrated && !recorder.audioSuspended) startNoiseCalibration();
       startAnimationLoop();
       return true;
     } catch (err) {
@@ -3186,6 +3223,8 @@ async function renderRecord(seq) {
     cancelAnimationFrame(rafId);
     landQuery.removeEventListener('change', onOrientationChange);
     document.removeEventListener('pointerdown', onDocPointerDownForPop);
+    document.removeEventListener('pointerdown', onDocPointerDownForAudio, true);
+    document.removeEventListener('touchend', onDocPointerDownForAudio, true);
     pitchRo?.disconnect();
     metroCtrl.dispose();
     pianoCtrl.dispose();
