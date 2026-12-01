@@ -2584,6 +2584,10 @@ async function renderRecord(seq) {
     const viewEl = document.getElementById('view-record');
     const middleEl = document.querySelector('#view-record .rec-middle');
     if (!viewEl || !middleEl) return 300;
+    // 版面還是直拿的狀態（中間列沒有高度）：先用保守值，排好後 reapplyPianoHeight 會再量
+    if (middleEl.getBoundingClientRect().height < 1) {
+      return Math.max(180, Math.round(window.innerHeight * 0.75));
+    }
     const cs = getComputedStyle(viewEl);
     const padB = parseFloat(cs.paddingBottom) || 0;
     const gap = parseFloat(cs.rowGap || cs.gap) || 6;
@@ -2653,20 +2657,33 @@ async function renderRecord(seq) {
 
   syncPitchHeight();
 
-  // 橫拿：首次建立時版面還沒排好，量到的可用高度可能偏大；排好後再套一次上限，確保鍵盤不會蓋住捲簾
-  if (landQuery.matches) {
-    requestAnimationFrame(() => {
-      if (disposed || seq !== renderSeq || !landQuery.matches) return;
-      const pref = getDrawerPref();
-      const cfg = getPianoHeightConfig();
-      pianoCtrl.setOptions({
-        defaultHeight: cfg.defaultHeight,
-        maxHeight: cfg.maxHeight,
-        expandedHeight: pref?.ratio ? Math.round(pref.ratio * cfg.base) : undefined,
-      });
-      syncPitchHeight();
+  // 版面排好後重新套用鍵盤高度上限：首次建立或轉向的當下，iPhone 的版面常常還沒換成新方向，
+  // 量到的可用高度會偏大（鍵盤太高、白鍵下半段被切掉），所以排好後再量一次
+  function reapplyPianoHeight() {
+    if (disposed || seq !== renderSeq) return;
+    const pref = getDrawerPref();
+    const cfg = getPianoHeightConfig();
+    pianoCtrl.setOptions({
+      defaultHeight: cfg.defaultHeight,
+      maxHeight: cfg.maxHeight,
+      expandedHeight: pref?.ratio ? Math.round(pref.ratio * cfg.base) : undefined,
     });
+    syncPitchHeight();
   }
+  let reapplyTimers = [];
+  function scheduleReapplyPianoHeight() {
+    for (const t of reapplyTimers) clearTimeout(t);
+    reapplyTimers = [];
+    requestAnimationFrame(() => requestAnimationFrame(reapplyPianoHeight));
+    reapplyTimers.push(setTimeout(reapplyPianoHeight, 250), setTimeout(reapplyPianoHeight, 700));
+  }
+  scheduleReapplyPianoHeight();
+  let resizeDebounce = null;
+  const onWindowResizeForPiano = () => {
+    clearTimeout(resizeDebounce);
+    resizeDebounce = setTimeout(reapplyPianoHeight, 120);
+  };
+  window.addEventListener('resize', onWindowResizeForPiano);
 
   // 音高畫布容器大小變動時即時重算解析度
   let pitchRo = null;
@@ -3101,6 +3118,7 @@ async function renderRecord(seq) {
     syncPitchHeight();
     showGate();
     renderStateChrome();
+    scheduleReapplyPianoHeight();
   };
   landQuery.addEventListener('change', onOrientationChange);
 
@@ -3226,6 +3244,9 @@ async function renderRecord(seq) {
     clearTimeout(keyWarnTimer);
     cancelAnimationFrame(rafId);
     landQuery.removeEventListener('change', onOrientationChange);
+    window.removeEventListener('resize', onWindowResizeForPiano);
+    clearTimeout(resizeDebounce);
+    for (const t of reapplyTimers) clearTimeout(t);
     document.removeEventListener('pointerdown', onDocPointerDownForPop);
     document.removeEventListener('pointerdown', onDocPointerDownForAudio, true);
     document.removeEventListener('touchend', onDocPointerDownForAudio, true);
