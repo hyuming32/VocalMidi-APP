@@ -2378,11 +2378,30 @@ async function renderRecord(seq) {
   const getDrawerKey = () => (landQuery.matches ? 'recordLandscape' : 'recordPortrait');
   const getDrawerPref = () => settings.pianoDrawer?.[getDrawerKey()] || null;
 
+  const BOTTOM_PX_KEY = 'vocalmidi.recordBottomPx';
+  const clampBottomPx = (v) => Math.max(120, Math.min(200, Math.round(v)));
+  const loadBottomPx = () => {
+    try {
+      const raw = Number(localStorage.getItem(BOTTOM_PX_KEY));
+      return Number.isFinite(raw) && raw > 0 ? clampBottomPx(raw) : 132;
+    } catch {
+      return 132;
+    }
+  };
+  const saveBottomPx = (px) => {
+    try {
+      localStorage.setItem(BOTTOM_PX_KEY, String(clampBottomPx(px)));
+    } catch {
+      // 忽略寫入失敗
+    }
+  };
+  let bottomPx = loadBottomPx();
+
   appEl.innerHTML = `<div class="page page-record" id="view-record" data-view="record">
     <div class="rec-topbar">
       <div class="rec-status-row">
         <a href="#setup" id="rec-back-btn" class="icon-btn back-btn" aria-label="返回">${SVG_ICONS.back}</a>
-        <h1 id="rec-title" class="portrait-only" style="margin:0;font-size:20px;font-weight:700">準備錄音</h1>
+        <h1 id="rec-title" class="portrait-only">準備錄音</h1>
         <span id="rec-state-pill" class="rec-state-pill is-ready">
           <span class="rec-dot"></span>
           <span id="rec-pill-text">準備中</span>
@@ -2392,10 +2411,10 @@ async function renderRecord(seq) {
       <div class="rec-metro-card">
         <div class="rec-metro-top">
           <span id="rec-metro-mount"></span>
-          <div id="rec-metro-right" style="flex:1;display:flex;align-items:center;min-width:0">
-            <div id="rec-metro-ready-info" style="display:flex;flex-direction:column;gap:2px">
-              <span style="font-size:13px;color:var(--ink-sub)">${timeSig.num}/${timeSig.den}</span>
-              <span id="rec-metro-hint" style="font-size:11px;color:var(--muted)">點中間開始／停止（試聽）</span>
+          <div id="rec-metro-right" class="rec-metro-right">
+            <div id="rec-metro-ready-info" class="rec-metro-ready-info">
+              <span id="rec-timesig-text" class="rec-timesig-text">${timeSig.num}/${timeSig.den}</span>
+              <span id="rec-metro-hint" class="rec-metro-hint">點中間開始／停止（試聽）</span>
             </div>
             <div id="rec-beat-inline" class="rec-beat-inline hidden">
               <span id="rec-bar-num" class="beat-bar-num">${beatsPerBar * countInBars}</span>
@@ -2406,11 +2425,20 @@ async function renderRecord(seq) {
           </div>
         </div>
         <div class="rec-metro-sub">
-          <label class="rec-metro-vol-label">
-            音量
-            <input type="range" id="rec-met-vol" min="0" max="100" value="${Math.round(metVol * 100)}">
-            <span id="rec-met-vol-val" class="portrait-only" style="width:34px;text-align:right;font-variant-numeric:tabular-nums">${Math.round(metVol * 100)}%</span>
-          </label>
+          <button type="button" id="rec-met-vol-btn" class="rec-met-vol-btn portrait-only" aria-label="節拍器音量" aria-expanded="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+          </button>
+          <div id="rec-met-vol-popover" class="rec-met-vol-popover">
+            <label class="rec-metro-vol-label">
+              音量
+              <input type="range" id="rec-met-vol" min="0" max="100" value="${Math.round(metVol * 100)}">
+              <span id="rec-met-vol-val" class="portrait-only" style="width:34px;text-align:right;font-variant-numeric:tabular-nums">${Math.round(metVol * 100)}%</span>
+            </label>
+          </div>
           <label class="rec-only-countin" title="勾選後錄音不會有滴答聲">
             <input type="checkbox" id="rec-only-countin" ${onlyCountIn ? 'checked' : ''}>
             <span>只響預備拍</span>
@@ -2429,21 +2457,27 @@ async function renderRecord(seq) {
         <span id="rec-pause-badge-top" class="pitch-pause-badge-top hidden"></span>
         <span id="rec-pause-badge-bot" class="pitch-pause-badge-bottom hidden"></span>
       </div>
-      <div class="rec-side">
+      <div class="rec-side" id="rec-side">
+        <div id="rec-bottom-grip" class="rec-bottom-grip portrait-only" role="separator" aria-orientation="horizontal" aria-label="拖曳調整底部控制列高度">
+          <span class="rec-bottom-grip-pill"></span>
+        </div>
         <div class="rec-meter-row">
           ${SVG_ICONS.micSm}
           <div class="meter-track-peak">
             <div id="rec-level-bar" class="meter-fill"></div>
+            <div id="rec-gate-tick" class="meter-tick-gate" title="噪音門檻"></div>
             <div class="meter-tick-6db" title="-6 dBFS"></div>
           </div>
           <span id="rec-peak-led" class="peak-led" role="status" aria-label="音量燈：無聲"></span>
           <span id="rec-clip-count" class="clip-count-text">破音 0</span>
         </div>
-        <div id="rec-gate-row" class="rec-gate-row">
-          <span id="rec-gate-text" class="rec-gate-text"></span>
-          <button type="button" id="rec-gate-btn" class="rec-gate-btn">校正環境噪音</button>
+        <div class="rec-bottom-row2">
+          <div id="rec-gate-row" class="rec-gate-row">
+            <span id="rec-gate-text" class="rec-gate-text"></span>
+            <button type="button" id="rec-gate-btn" class="rec-gate-btn">校正</button>
+          </div>
+          <div id="rec-actions" class="rec-actions-v2"></div>
         </div>
-        <div id="rec-actions" class="rec-actions-v2"></div>
       </div>
     </div>
 
@@ -2466,14 +2500,30 @@ async function renderRecord(seq) {
   const peakLed = document.getElementById('rec-peak-led');
   const clipCountEl = document.getElementById('rec-clip-count');
   const actionsEl = document.getElementById('rec-actions');
+  const recSideEl = document.getElementById('rec-side');
+  const bottomGripEl = document.getElementById('rec-bottom-grip');
+  const gateTickEl = document.getElementById('rec-gate-tick');
   const gateRowEl = document.getElementById('rec-gate-row');
   const gateTextEl = document.getElementById('rec-gate-text');
   const gateBtnEl = document.getElementById('rec-gate-btn');
   let noiseRun = null;
+  function updateGateTick() {
+    if (!gateTickEl) return;
+    const st = loadSettings();
+    const pct = Math.max(2, Math.min(98, ((st.noiseGateDb + 48) / 48) * 100));
+    gateTickEl.style.left = `${pct.toFixed(1)}%`;
+  }
   function showGate(msg, tone = '') {
     const st = loadSettings();
-    gateTextEl.textContent = msg || `噪音門檻 ${st.noiseGateDb} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
+    if (msg) {
+      gateTextEl.textContent = msg;
+    } else if (landQuery.matches) {
+      gateTextEl.textContent = `噪音門檻 ${st.noiseGateDb} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
+    } else {
+      gateTextEl.textContent = `噪音門檻\n${st.noiseGateDb} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
+    }
     gateTextEl.className = `rec-gate-text${tone ? ` is-${tone}` : ''}`;
+    updateGateTick();
   }
   function startNoiseCalibration() {
     if (noiseRun?.active || recState === 'recording') return;
@@ -2512,7 +2562,31 @@ async function renderRecord(seq) {
     pitchCtrl.resize();
   }
 
+  function applyBottomHeight() {
+    if (!recSideEl) return;
+    recSideEl.style.height = landQuery.matches ? '' : `${bottomPx}px`;
+  }
+  applyBottomHeight();
+
+  function getPortraitAvailForPitchAndPiano() {
+    const viewH = document.getElementById('view-record')?.clientHeight || window.innerHeight || 844;
+    const topbarH = document.querySelector('#view-record .rec-topbar')?.offsetHeight || 108;
+    const warnH = keyWarnEl && !keyWarnEl.classList.contains('hidden') ? keyWarnEl.offsetHeight + 6 : 0;
+    return Math.max(240, viewH - 30 - topbarH - warnH - bottomPx);
+  }
+
+  function getPianoHeightConfig() {
+    if (landQuery.matches) {
+      return { base: 220, defaultHeight: 116, maxHeight: 160 };
+    }
+    const avail = getPortraitAvailForPitchAndPiano();
+    const maxHeight = Math.max(140, avail - 80);
+    const defaultHeight = Math.min(maxHeight, Math.round(avail * 0.78));
+    return { base: avail, defaultHeight, maxHeight };
+  }
+
   const initDrawer = getDrawerPref();
+  const initCfg = getPianoHeightConfig();
   const pianoCtrl = createAccompanimentPiano(document.getElementById('rec-piano-mount'), {
     rangeName: settings.rangeName,
     myRange: settings.myRange,
@@ -2522,10 +2596,11 @@ async function renderRecord(seq) {
     litColor: settings.litColor,
     showCLabels: settings.showCLabels,
     isLandscape: landQuery.matches,
+    compactPortrait: true,
     collapsed: initDrawer ? initDrawer.collapsed : false,
-    expandedHeight: initDrawer?.ratio ? Math.round(initDrawer.ratio * (landQuery.matches ? 220 : 380)) : undefined,
-    defaultHeight: landQuery.matches ? 116 : 254,
-    maxHeight: landQuery.matches ? 160 : 330,
+    expandedHeight: initDrawer?.ratio ? Math.round(initDrawer.ratio * initCfg.base) : undefined,
+    defaultHeight: initCfg.defaultHeight,
+    maxHeight: initCfg.maxHeight,
     onOctaveChange(nextShift) {
       settings = updateSettings({ pianoOctaveShift: nextShift });
     },
@@ -2544,7 +2619,8 @@ async function renderRecord(seq) {
       syncPitchHeight(collapsed, height);
     },
     onDrawerChange({ collapsed, height }) {
-      const ratio = Math.max(0.15, Math.min(0.85, height / (landQuery.matches ? 220 : 380)));
+      const cfg = getPianoHeightConfig();
+      const ratio = Math.max(0.15, Math.min(0.85, height / cfg.base));
       settings = updateSettings({
         pianoDrawer: { [getDrawerKey()]: { collapsed, ratio } },
       });
@@ -2552,7 +2628,47 @@ async function renderRecord(seq) {
     },
   });
 
-  syncPitchHeight(initDrawer ? initDrawer.collapsed : false, initDrawer?.ratio ? Math.round(initDrawer.ratio * 380) : 254);
+  syncPitchHeight();
+
+  // 音高畫布容器大小變動時即時重算解析度
+  let pitchRo = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    pitchRo = new ResizeObserver(() => {
+      if (!disposed && seq === renderSeq) syncPitchHeight();
+    });
+    pitchRo.observe(pitchWrapEl);
+  }
+
+  // 直式底部控制列上方握把拖曳調整高度（96px ~ 200px）
+  let bottomDrag = null;
+  if (bottomGripEl) {
+    bottomGripEl.addEventListener('pointerdown', (e) => {
+      if (landQuery.matches) return;
+      e.preventDefault();
+      bottomGripEl.setPointerCapture?.(e.pointerId);
+      bottomDrag = { pointerId: e.pointerId, startY: e.clientY, startH: bottomPx };
+    });
+    bottomGripEl.addEventListener('pointermove', (e) => {
+      if (!bottomDrag || bottomDrag.pointerId !== e.pointerId) return;
+      const nextPx = clampBottomPx(bottomDrag.startH - (e.clientY - bottomDrag.startY));
+      if (nextPx === bottomPx) return;
+      bottomPx = nextPx;
+      applyBottomHeight();
+      const cfg = getPianoHeightConfig();
+      pianoCtrl.setOptions({ defaultHeight: cfg.defaultHeight, maxHeight: cfg.maxHeight });
+      syncPitchHeight();
+    });
+    const endBottomDrag = (e) => {
+      if (!bottomDrag || bottomDrag.pointerId !== e.pointerId) return;
+      bottomDrag = null;
+      saveBottomPx(bottomPx);
+      const cfg = getPianoHeightConfig();
+      pianoCtrl.setOptions({ defaultHeight: cfg.defaultHeight, maxHeight: cfg.maxHeight });
+      syncPitchHeight();
+    };
+    bottomGripEl.addEventListener('pointerup', endBottomDrag);
+    bottomGripEl.addEventListener('pointercancel', endBottomDrag);
+  }
 
   const metroCtrl = createTransportMetronome({
     bpm,
@@ -2587,6 +2703,28 @@ async function renderRecord(seq) {
     },
   });
   document.getElementById('rec-metro-mount').appendChild(metroCtrl.el);
+
+  const metVolBtn = document.getElementById('rec-met-vol-btn');
+  const metVolPopover = document.getElementById('rec-met-vol-popover');
+  const closeMetVolPopover = () => {
+    if (!metVolPopover || !metVolBtn) return;
+    metVolPopover.classList.remove('is-open');
+    metVolBtn.setAttribute('aria-expanded', 'false');
+  };
+  const onMetVolBtnClick = (e) => {
+    e.stopPropagation();
+    if (!metVolPopover || !metVolBtn) return;
+    const open = !metVolPopover.classList.contains('is-open');
+    metVolPopover.classList.toggle('is-open', open);
+    metVolBtn.setAttribute('aria-expanded', String(open));
+  };
+  const onDocPointerDownForPop = (e) => {
+    if (!metVolPopover?.classList.contains('is-open')) return;
+    if (metVolPopover.contains(e.target) || metVolBtn?.contains(e.target)) return;
+    closeMetVolPopover();
+  };
+  metVolBtn?.addEventListener('click', onMetVolBtnClick);
+  document.addEventListener('pointerdown', onDocPointerDownForPop);
 
   document.getElementById('rec-met-vol').addEventListener('input', (e) => {
     const pct = Number(e.target.value);
@@ -2643,6 +2781,7 @@ async function renderRecord(seq) {
   function renderStateChrome() {
     const isLand = landQuery.matches;
     gateRowEl.classList.toggle('hidden', recState === 'recording');
+    gateBtnEl.textContent = isLand ? '校正環境噪音' : '校正';
     if (recState === 'recording' && noiseRun?.active) {
       noiseRun.cancel();
       noiseRun = null;
@@ -2662,7 +2801,7 @@ async function renderRecord(seq) {
 
       actionsEl.innerHTML = `<button type="button" id="rec-start-btn" class="rec-circle-wrap is-danger-label" aria-label="錄音（先響 ${countInBars} 小節預備拍）">
         <span class="rec-main-circle"><span class="rec-red-dot"></span></span>
-        <span>${isLand ? '錄音' : `錄音（先響 ${countInBars} 小節預備拍）`}</span>
+        <span>${isLand ? '錄音' : `預備 ${countInBars} 小節`}</span>
       </button>`;
       document.getElementById('rec-start-btn').addEventListener('click', () => void handleStart());
     } else if (recState === 'recording') {
@@ -2675,10 +2814,9 @@ async function renderRecord(seq) {
       pauseBadgeBot.classList.add('hidden');
       metroCtrl.update({ enabled: recMetOn, locked: true, bpm });
 
-      actionsEl.innerHTML = `${isLand ? '' : '<span style="width:60px"></span>'}
-        <button type="button" id="rec-pause-btn" class="rec-circle-wrap" aria-label="錄音中・按一下暫停">
+      actionsEl.innerHTML = `<button type="button" id="rec-pause-btn" class="rec-circle-wrap" aria-label="錄音中・按一下暫停">
           <span class="rec-main-circle"><span class="rec-red-dot"></span></span>
-          <span>${isLand ? '暫停' : '錄音中・按一下暫停'}</span>
+          <span>暫停</span>
         </button>
         <button type="button" id="rec-stop-btn" class="rec-circle-wrap" aria-label="完成">
           <span class="rec-sub-circle"><span class="rec-dark-square"></span></span>
@@ -2707,7 +2845,7 @@ async function renderRecord(seq) {
         </button>
         <button type="button" id="rec-resume-btn" class="rec-circle-wrap" aria-label="暫停中・按一下繼續">
           <span class="rec-main-circle">${SVG_ICONS.pauseBars}</span>
-          <span>${isLand ? '繼續' : '暫停中・按一下繼續'}</span>
+          <span>繼續</span>
         </button>
         <button type="button" id="rec-stop-btn" class="rec-circle-wrap" aria-label="完成">
           <span class="rec-sub-circle"><span class="rec-dark-square"></span></span>
@@ -2911,15 +3049,19 @@ async function renderRecord(seq) {
 
   const onOrientationChange = () => {
     if (disposed || seq !== renderSeq) return;
+    closeMetVolPopover();
+    applyBottomHeight();
     const pref = getDrawerPref();
+    const cfg = getPianoHeightConfig();
     pianoCtrl.setOptions({
       isLandscape: landQuery.matches,
       collapsed: pref ? pref.collapsed : false,
-      defaultHeight: landQuery.matches ? 116 : 254,
-      maxHeight: landQuery.matches ? 160 : 330,
-      expandedHeight: pref?.ratio ? Math.round(pref.ratio * (landQuery.matches ? 220 : 380)) : undefined,
+      defaultHeight: cfg.defaultHeight,
+      maxHeight: cfg.maxHeight,
+      expandedHeight: pref?.ratio ? Math.round(pref.ratio * cfg.base) : undefined,
     });
-    syncPitchHeight(pref ? pref.collapsed : false, pref?.ratio ? Math.round(pref.ratio * 380) : 254);
+    syncPitchHeight();
+    showGate();
     renderStateChrome();
   };
   landQuery.addEventListener('change', onOrientationChange);
@@ -3009,6 +3151,8 @@ async function renderRecord(seq) {
     clearTimeout(keyWarnTimer);
     cancelAnimationFrame(rafId);
     landQuery.removeEventListener('change', onOrientationChange);
+    document.removeEventListener('pointerdown', onDocPointerDownForPop);
+    pitchRo?.disconnect();
     metroCtrl.dispose();
     pianoCtrl.dispose();
     if (!busyProcessing && recorder.active) {
