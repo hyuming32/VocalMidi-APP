@@ -94,6 +94,11 @@ async function openMicStream() {
     throw new MicPermissionError('此瀏覽器不支援麥克風存取');
   }
 
+  // iOS 17+：錄音前把音訊工作階段設成「播放＋錄音」；播放時（player.js）再切回「播放」
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+  } catch { /* 不支援就略過 */ }
+
   try {
     return await navigator.mediaDevices.getUserMedia({
       audio: {

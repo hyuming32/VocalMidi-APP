@@ -37,6 +37,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   timeSig: { num: 4, den: 4 },
   countInBars: 1,
   metronome: { enabled: true, volume: 0.8, onlyCountIn: false },
+  /** 編輯頁播放音量倍率（1＝預設；錄音已自動拉到適當音量） */
+  playback: { vocal: 1, midi: 1 },
   rangeName: '完整 C2–C6',
   myRange: null,
   pianoOctaveShift: 0,
@@ -202,6 +204,11 @@ function normalizePianoDrawer(raw) {
  * @param {unknown} raw
  * @returns {typeof DEFAULT_SETTINGS}
  */
+function clampVol(v, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(2, Math.round(n * 100) / 100)) : fallback;
+}
+
 export function normalizeSettings(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const d = DEFAULT_SETTINGS;
@@ -241,6 +248,10 @@ export function normalizeSettings(raw) {
         Number.isFinite(metVol) ? Math.max(0, Math.min(1, metVol)) : d.metronome.volume,
       onlyCountIn:
         typeof met.onlyCountIn === 'boolean' ? met.onlyCountIn : d.metronome.onlyCountIn,
+    },
+    playback: {
+      vocal: clampVol(src.playback?.vocal, d.playback.vocal),
+      midi: clampVol(src.playback?.midi, d.playback.midi),
     },
     rangeName,
     myRange,
@@ -335,6 +346,10 @@ export function updateSettings(patch, storage = defaultStorage()) {
     pianoDrawer: {
       ...current.pianoDrawer,
       ...(patch?.pianoDrawer || {}),
+    },
+    playback: {
+      ...current.playback,
+      ...(patch?.playback || {}),
     },
     calibration: {
       ...current.calibration,
