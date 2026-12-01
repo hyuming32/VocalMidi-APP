@@ -8,7 +8,9 @@ function toArrayBuffer(bytes) {
 }
 
 export class Player {
-  constructor({ vocalWav, musicWav, duration, getNotes, onTick, onStateChange } = {}) {
+  constructor({ vocalWav, musicWav, duration, getNotes, onTick, onStateChange, normalizeVocal = false, midiBoost = 1 } = {}) {
+    this.normalizeVocal = Boolean(normalizeVocal);
+    this.midiBoost = Number.isFinite(midiBoost) ? midiBoost : 1;
     this.vocalWav = vocalWav;
     this.musicWav = musicWav;
     this.duration = Math.max(0, duration || 0);
@@ -29,15 +31,54 @@ export class Player {
     this._raf = 0;
     this._startCtxTime = 0;
     this._startOffset = 0;
+
+    // 音量：normalizeVocal 時錄音自動拉到適當音量（_vocalNorm）再乘使用者倍率；MIDI 乘 midiBoost
+    this.vocalVolume = 1;
+    this.midiVolume = 1;
+    this._vocalNorm = 1;
+    this._vocalGain = null;
+    this._midiGain = null;
   }
 
   _ensureCtx() {
+    // iOS 17+：切成「播放」工作階段，聲音走底部喇叭、不受靜音鍵影響（用過麥克風後會停在聽筒）
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch { /* 不支援就略過 */ }
     if (!this._ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       this._ctx = new AC();
+      const limiter = this._ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.1;
+      limiter.connect(this._ctx.destination);
+      this._vocalGain = this._ctx.createGain();
+      this._midiGain = this._ctx.createGain();
+      this._vocalGain.connect(limiter);
+      this._midiGain.connect(limiter);
+      this._applyGains();
     }
-    if (this._ctx.state === 'suspended') return this._ctx.resume();
+    if (this._ctx.state !== 'running') return this._ctx.resume().catch(() => {});
     return Promise.resolve();
+  }
+
+  _applyGains() {
+    if (!this._ctx) return;
+    const now = this._ctx.currentTime;
+    this._vocalGain?.gain.setTargetAtTime(this._vocalNorm * this.vocalVolume, now, 0.02);
+    this._midiGain?.gain.setTargetAtTime(this.midiBoost * this.midiVolume, now, 0.02);
+  }
+
+  /** 設定播放音量倍率（0～2，1＝預設） */
+  setVolumes({ vocal, midi } = {}) {
+    if (Number.isFinite(vocal)) this.vocalVolume = Math.max(0, vocal);
+    if (Number.isFinite(midi)) this.midiVolume = Math.max(0, midi);
+    this._applyGains();
   }
 
   async _decodeWav(bytes) {
@@ -47,7 +88,22 @@ export class Player {
   }
 
   async _getVocal() {
-    if (!this._vocalBuf && this.vocalWav) this._vocalBuf = await this._decodeWav(this.vocalWav);
+    if (!this._vocalBuf && this.vocalWav) {
+      this._vocalBuf = await this._decodeWav(this.vocalWav);
+      // 錄音時關掉自動增益，原始音量偏小：依最大值把播放音量拉到約 −1 dB（最多放大 8 倍，只影響播放）
+      let peak = 0;
+      if (this._vocalBuf) {
+        for (let c = 0; c < this._vocalBuf.numberOfChannels; c++) {
+          const d = this._vocalBuf.getChannelData(c);
+          for (let i = 0; i < d.length; i++) {
+            const a = Math.abs(d[i]);
+            if (a > peak) peak = a;
+          }
+        }
+      }
+      this._vocalNorm = this.normalizeVocal && peak > 1e-4 ? Math.min(8, 0.89 / peak) : 1;
+      this._applyGains();
+    }
     return this._vocalBuf;
   }
 
@@ -76,14 +132,14 @@ export class Player {
     const out = [];
     if (mode === 'vocal' || mode === 'original' || mode === 'vocal+midi') {
       const v = await this._getVocal();
-      if (v) out.push(v);
+      if (v) out.push({ buf: v, kind: 'vocal' });
     }
     if (mode === 'music' || mode === 'original') {
       const m = await this._getMusic();
-      if (m) out.push(m);
+      if (m) out.push({ buf: m, kind: 'music' });
     }
     if (mode === 'midi' || mode === 'vocal+midi') {
-      out.push(this._getMidi());
+      out.push({ buf: this._getMidi(), kind: 'midi' });
     }
     return out;
   }
@@ -111,11 +167,11 @@ export class Player {
     this.currentTime = offset;
     this.playing = true;
 
-    for (const buf of bufs) {
+    for (const { buf, kind } of bufs) {
       if (offset >= buf.duration) continue;
       const src = this._ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(this._ctx.destination);
+      src.connect(kind === 'midi' ? this._midiGain : kind === 'vocal' ? this._vocalGain : this._ctx.destination);
       src.start(now, offset);
       this._sources.push(src);
     }

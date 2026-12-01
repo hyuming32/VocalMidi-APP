@@ -2658,3 +2658,22 @@ button:disabled {
 .take-swipe-delete { visibility: hidden; }
 .take-swipe-wrap.is-swiped .take-swipe-delete,
 .take-swipe-wrap:has(.take-row.is-swiping) .take-swipe-delete { visibility: visible; }
+
+/* 編輯頁播放音量（喇叭按鈕＋錄音／MIDI 兩條滑桿） */
+.edit-vol-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.edit-vol-btn {
+  width: 40px; height: 40px; min-width: 40px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--card); color: var(--ink-sub);
+  display: inline-flex; align-items: center; justify-content: center; padding: 0; cursor: pointer;
+}
+.edit-vol-popover {
+  display: none; position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px 12px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  min-width: 240px; flex-direction: column; gap: 8px;
+}
+.edit-vol-popover.is-open { display: flex; }
+.edit-vol-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.edit-vol-row input { flex: 1; min-width: 120px; }
+.edit-vol-val { width: 40px; text-align: right; font-variant-numeric: tabular-nums; }

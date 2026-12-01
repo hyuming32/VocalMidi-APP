@@ -2508,10 +2508,13 @@ async function renderRecord(seq) {
   const gateTextEl = document.getElementById('rec-gate-text');
   const gateBtnEl = document.getElementById('rec-gate-btn');
   let noiseRun = null;
+  // 還沒校正前先用寬鬆門檻（iPhone 麥克風收音偏小，−45 dB 會把歌聲濾掉）；背景同時自動校正
+  const UNCALIBRATED_GATE_DB = -60;
+  const effectiveGateDb = (st = loadSettings()) => (st.noiseCalibrated ? st.noiseGateDb : UNCALIBRATED_GATE_DB);
   function updateGateTick() {
     if (!gateTickEl) return;
     const st = loadSettings();
-    const pct = Math.max(2, Math.min(98, ((st.noiseGateDb + 48) / 48) * 100));
+    const pct = Math.max(2, Math.min(98, ((effectiveGateDb(st) + 48) / 48) * 100));
     gateTickEl.style.left = `${pct.toFixed(1)}%`;
   }
   function showGate(msg, tone = '') {
@@ -2519,9 +2522,9 @@ async function renderRecord(seq) {
     if (msg) {
       gateTextEl.textContent = msg;
     } else if (landQuery.matches) {
-      gateTextEl.textContent = `噪音門檻 ${st.noiseGateDb} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
+      gateTextEl.textContent = `噪音門檻 ${effectiveGateDb(st)} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
     } else {
-      gateTextEl.textContent = `噪音門檻\n${st.noiseGateDb} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
+      gateTextEl.textContent = `噪音門檻\n${effectiveGateDb(st)} dB${st.noiseCalibrated ? '' : '（未校正）'}`;
     }
     gateTextEl.className = `rec-gate-text${tone ? ` is-${tone}` : ''}`;
     updateGateTick();
@@ -3140,7 +3143,7 @@ async function renderRecord(seq) {
   previewReadyPromise = (async () => {
     try {
       await recorder.openPreview({
-        gateDb: loadSettings().noiseGateDb,
+        gateDb: effectiveGateDb(),
         bpm,
         timeSig,
         onPitch({ songSec, hz, db }) {
@@ -3253,6 +3256,7 @@ async function renderEdit(seq, takeId) {
   }
 
   let settings = loadSettings();
+  let editVolCleanup = null;
   let metEnabled = settings.metronome.enabled;
   let playMode = 'vocal+midi';
   const bpm = take.bpm || 96;
@@ -3287,6 +3291,25 @@ async function renderEdit(seq, takeId) {
             <button type="button" class="seg-btn" data-mode="vocal+midi" aria-pressed="true">兩者</button>
           </div>
         </div>
+        <span class="edit-vol-wrap">
+          <button type="button" id="edit-vol-btn" class="edit-vol-btn" aria-label="播放音量" aria-expanded="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+          </button>
+          <div id="edit-vol-popover" class="edit-vol-popover" role="dialog" aria-label="播放音量">
+            <label class="edit-vol-row">錄音
+              <input type="range" id="edit-vol-vocal" min="0" max="200" step="5" value="100">
+              <span id="edit-vol-vocal-val" class="edit-vol-val">100%</span>
+            </label>
+            <label class="edit-vol-row">MIDI
+              <input type="range" id="edit-vol-midi" min="0" max="200" step="5" value="100">
+              <span id="edit-vol-midi-val" class="edit-vol-val">100%</span>
+            </label>
+          </div>
+        </span>
         <span id="edit-metro-mount"></span>
         <span id="edit-time-land" class="landscape-only" style="font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;flex-shrink:0">0:00 / ${fmtDuration(duration)}</span>
         <button type="button" id="edit-undo-land" class="edit-btn is-neutral edit-top-action landscape-only" style="align-items:center;justify-content:center;width:54px" disabled>復原</button>
@@ -3510,6 +3533,8 @@ async function renderEdit(seq, takeId) {
     vocalWav,
     musicWav: null,
     duration,
+    normalizeVocal: true,
+    midiBoost: 2,
     getNotes: () => editor.notes,
     onTick(sec) {
       const text = `${fmtDuration(sec)} / ${fmtDuration(duration)}`;
@@ -3538,6 +3563,46 @@ async function renderEdit(seq, takeId) {
     },
   });
   player.mode = playMode;
+
+  // 播放音量：喇叭按鈕跳出「錄音／MIDI」兩條滑桿（0～200%，100%＝預設），設定會記住
+  {
+    const pb = loadSettings().playback;
+    player.setVolumes({ vocal: pb.vocal, midi: pb.midi });
+    const volBtn = document.getElementById('edit-vol-btn');
+    const volPop = document.getElementById('edit-vol-popover');
+    const bindVol = (key) => {
+      const input = document.getElementById(`edit-vol-${key}`);
+      const val = document.getElementById(`edit-vol-${key}-val`);
+      const pct = Math.round(pb[key] * 100);
+      input.value = String(pct);
+      val.textContent = `${pct}%`;
+      input.addEventListener('input', () => {
+        const v = Number(input.value) / 100;
+        val.textContent = `${Math.round(v * 100)}%`;
+        player.setVolumes({ [key]: v });
+        settings = updateSettings({ playback: { [key]: v } });
+      });
+    };
+    bindVol('vocal');
+    bindVol('midi');
+    const closeVol = () => {
+      volPop.classList.remove('is-open');
+      volBtn.setAttribute('aria-expanded', 'false');
+    };
+    volBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = !volPop.classList.contains('is-open');
+      volPop.classList.toggle('is-open', open);
+      volBtn.setAttribute('aria-expanded', String(open));
+    });
+    const onDocDownForVol = (e) => {
+      if (!volPop.classList.contains('is-open')) return;
+      if (volPop.contains(e.target) || volBtn.contains(e.target)) return;
+      closeVol();
+    };
+    document.addEventListener('pointerdown', onDocDownForVol);
+    editVolCleanup = () => document.removeEventListener('pointerdown', onDocDownForVol);
+  }
 
   let timeScroll = null;
   roll = new SingPianoRoll(rollCanvasEl, {
@@ -3706,6 +3771,7 @@ async function renderEdit(seq, takeId) {
     landQuery.removeEventListener('change', onOrientationChange);
     if (saveTimer) void flushSave();
     editMetronome?.dispose();
+    editVolCleanup?.();
     player.dispose();
     timeScroll?.dispose();
     roll.dispose();
