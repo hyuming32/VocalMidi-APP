@@ -1837,14 +1837,16 @@ export function createAccompanimentPiano(mountEl, options = {}) {
         let blackLenPxOpt;
         if (gbPlay) {
           // GarageBand 尺寸：白鍵全長 4.8×W，黑鍵寬 0.57×W、長 0.61×L
-          // 依 maxHeight 固定可視視窗上緣 anchorTop；拖短時保持比例整組往下推（裁掉底部）
+          // 依 maxHeight 計算最大可視高度 fullVisible 與上緣 anchorTop；拖短時黑白鍵依相同比例同步縮放
           const fullL = 4.8 * W;
           const maxKeyH = Math.max(44, state.maxHeight - stripH - bevelTop);
           const fullVisible = tall ? fullL : Math.min(maxKeyH, 0.80 * fullL);
           const anchorTop = tall ? 0 : 0.80 * fullL - fullVisible;
           keyH = Math.min(keyH, fullVisible);
           blackWidthOpt = 0.57;
-          blackLenPxOpt = Math.max(0, Math.min(keyH, 0.61 * fullL - anchorTop));
+          const blackAtMax = Math.max(0, Math.min(fullVisible, 0.61 * fullL - anchorTop));
+          const blackRatio = fullVisible > 0 ? blackAtMax / fullVisible : 0.61;
+          blackLenPxOpt = keyH * blackRatio;   // 黑鍵長度隨鍵高（keyH）等比例縮放
         }
         const ctrl = buildRowSvg({
           lowMidi: spec.landscape.lowMidi,
