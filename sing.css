@@ -131,6 +131,14 @@ button:disabled {
   gap: 6px;
 }
 
+/* 觸控平板直拿：錄音頁與編輯頁放寬至滿寬，讓雙排鋼琴依實際寬度展開 */
+@media (orientation: portrait) and (hover: none) and (pointer: coarse) and (min-width: 600px) {
+  .page-record,
+  .page-edit {
+    max-width: none;
+  }
+}
+
 /* 頂列 */
 .topbar {
   display: flex;
@@ -1032,8 +1040,8 @@ button:disabled {
   display: none !important;
 }
 
-/* 橫拿自適應版面（<= 500px 高度的橫屏手機） */
-@media (orientation: landscape) and (max-height: 500px) {
+/* 橫拿自適應版面（<= 500px 高度的橫屏手機，或觸控平板橫拿） */
+@media (orientation: landscape) and (max-height: 500px), (orientation: landscape) and (hover: none) and (pointer: coarse) {
   .page {
     max-width: 600px;
     padding: 12px 20px 14px;
@@ -2068,7 +2076,7 @@ button:disabled {
   transition: width 80ms linear;
 }
 
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: 500px), (orientation: landscape) and (hover: none) and (pointer: coarse) {
   .rec-topbar {
     gap: 8px;
   }
@@ -2257,7 +2265,7 @@ button:disabled {
 .rec-gate-btn:disabled { opacity: .5; }
 .seg-group.seg-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: 500px), (orientation: landscape) and (hover: none) and (pointer: coarse) {
   .rec-bottom-row2 .rec-gate-row,
   .rec-gate-row { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin-top: 0; order: 2; }
   .rec-bottom-row2 .rec-gate-row.hidden,
@@ -2718,7 +2726,7 @@ button:disabled {
 .page-record .rec-actions-v2 .rec-red-dot { width: 16px; height: 16px; border-radius: 8px; }
 .page-record .rec-actions-v2 .rec-dark-square { width: 12px; height: 12px; }
 
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: 500px), (orientation: landscape) and (hover: none) and (pointer: coarse) {
   .page-record .rec-meter-row { display: flex; }
   .page-record .rec-actions-v2 { margin-top: 0; }
   .page-record .rec-actions-v2 .rec-main-circle { width: 58px; height: 58px; border-radius: 29px; }
