@@ -2,6 +2,7 @@
  * 「唱歌轉 MIDI」單頁應用程式（sing.html）：
  * Hash 路由：#home、#takes、#setup、#settings、#range、#range-test、#calibrate、#record、#edit/<id>、#export/<id>。
  */
+import './src/ui/noZoom.js';
 import {
   DEFAULT_SETTINGS,
   LIT_SWATCHES,
