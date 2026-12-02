@@ -37,7 +37,10 @@ function median(values) {
 
 /** FFT 加速 YIN 音高偵測器（含八度修正、跳音確認與起音確認） */
 export class YIN {
-  constructor() {
+  constructor({ antiAlias = true, firstPowerRatio = 0.02, threshold = YIN_THRESHOLD } = {}) {
+    this.antiAlias = antiAlias;
+    this.firstPowerRatio = firstPowerRatio;
+    this.threshold = threshold;
     this.history = [];
     this.octaveCandidate = null;
     this.octaveCount = 0;
@@ -96,7 +99,7 @@ export class YIN {
       }
       firstPower = firstSumSq / half;
     }
-    if (firstPower < Math.pow(10, gateDb / 10) || firstPower < rms * rms * 0.05) {
+    if (firstPower < Math.pow(10, gateDb / 10) || firstPower < rms * rms * this.firstPowerRatio) {
       this.reset();
       return [0.0, db];
     }
@@ -110,12 +113,20 @@ export class YIN {
         x[i] = samples[i];
       }
     } else {
+      // 先以雙極低通抑制折疊，再沿用原本的方塊平均。
+      const alpha = this.antiAlias ? 1 - Math.exp(-2 * Math.PI * 0.38 / factor) : 1;
+      let stage1 = samples[0], stage2 = samples[0];
       const invFactor = 1 / factor;
       for (let i = 0; i < nDown; i++) {
         let acc = 0;
         const base = i * factor;
         for (let k = 0; k < factor; k++) {
-          acc += samples[base + k];
+          const sample = samples[base + k];
+          if (this.antiAlias) {
+            stage1 += alpha * (sample - stage1);
+            stage2 += alpha * (stage1 - stage2);
+            acc += stage2;
+          } else acc += sample;
         }
         x[i] = acc * invFactor;
       }
@@ -182,7 +193,7 @@ export class YIN {
 
     let tau = null;
     for (let j = minTau; j < maxTau; j++) {
-      if (cmnd[j] < YIN_THRESHOLD) {
+      if (cmnd[j] < this.threshold) {
         while (j + 1 <= maxTau && cmnd[j + 1] < cmnd[j]) {
           j++;
         }
