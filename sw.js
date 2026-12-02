@@ -5,7 +5,7 @@ const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
 const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
   'sing.html', 'sing.css', 'sing-app.js', 'version.js',
-  'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js',
+  'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js', 'src/tuningMode.js',
   'src/midi.js', 'src/wav.js', 'src/mp4audio.js', 'src/jobstore.js', 'src/editing.js', 'src/synth.js',
   'src/roll.js', 'src/player.js',
   'src/key.js', 'src/latency.js', 'src/sing.js', 'src/sing.worker.js',

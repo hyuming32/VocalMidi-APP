@@ -1,4 +1,6 @@
 // 連續音高曲線 → 固定半音的音符：vocalmidi/transcribe.py 的移植。
+import { detectKey } from './key.js';
+import { quantizeNote, SNAP_KEY_CONFIDENCE } from './tuningMode.js';
 import { FRAME_SECONDS } from './pitch.js';
 import { roundHalfEven, median, percentile, runs, clip } from './util.js';
 
@@ -200,11 +202,22 @@ function segment(m, level, aperiodicity, { change, vibratoCheck, repeatDetection
   return keys.map((a, k) => [a, k + 1 < keys.length ? keys[k + 1] : n, bounds.get(a)]);
 }
 
-/** 回傳 { notes: [{start, end, pitch, velocity}], tuning } */
+function stablePitch(m, a, b) {
+  // 取音符中段，排除起音及尾端滑音，並保留中段顫音以估計信心。
+  const trim = Math.min(8, Math.floor((b - a) * 0.2));
+  const body = m.subarray(a + trim, b - trim);
+  const mean = body.reduce((sum, value) => sum + value, 0) / body.length;
+  const variance = body.reduce((sum, value) => sum + (value - mean) ** 2, 0) / body.length;
+  return { pitchCents: median(body) * 100, deviation: Math.sqrt(variance) * 100 };
+}
+
+/** 回傳音符、全曲偏音及可選的分段偏音曲線。 */
 export function transcribe(curve, { minNote = 0.08, tuning = null, change = 0.7,
-  adaptiveTuning = true, vibratoCheck = true, repeatDetection = true, fastChanges = true } = {}) {
+  adaptiveTuning = true, vibratoCheck = true, repeatDetection = true, fastChanges = true,
+  tuningMode = 'follow', snapStrength = 0.5, key } = {}) {
   const frame = FRAME_SECONDS;
   let tuningCurve;
+  if (tuningMode === 'fixed') tuning = 0;
   if (tuning == null) {
     if (adaptiveTuning) ({ tuning, tuningCurve } = estimateTuning(curve, { withCurve: true }));
     else tuning = estimateTuning(curve);
@@ -212,6 +225,7 @@ export function transcribe(curve, { minNote = 0.08, tuning = null, change = 0.7,
   const corrected = correctTuning(curve, tuning, tuningCurve);
   const peak = curve.rmsDb.length ? percentile(curve.rmsDb, 99) : 0;
   const notes = [];
+  const stablePitches = [];
   const minFrames = Math.max(1, roundHalfEven(minNote / frame));
   for (const [start, stop] of runs(Array.from(curve.midi, Number.isFinite))) {
     const m = corrected.subarray(start, stop), level = curve.rmsDb.subarray(start, stop);
@@ -237,7 +251,21 @@ export function transcribe(curve, { minNote = 0.08, tuning = null, change = 0.7,
       if (end - begin < minNote) continue;
       const db = median(level, a, b);
       const velocity = roundHalfEven(40 + 70 * clip((db - (peak - 30)) / 30, 0, 1));
-      notes.push({ start: Math.max(0, begin), end, pitch, velocity });
+      const stable = stablePitch(m, a, b);
+      // 保留既有分段與半音選擇，避免短碎音的合併行為改變。
+      const quantized = quantizeNote({ ...stable, referencePitch: pitch });
+      notes.push({ start: Math.max(0, begin), end, velocity, ...quantized });
+      if (tuningMode === 'snap' && snapStrength > 0) stablePitches.push(stable);
+    }
+  }
+  if (stablePitches.length) {
+    const detected = key ?? detectKey(notes);
+    if (detected?.confidence >= SNAP_KEY_CONFIDENCE) {
+      const steps = detected.minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
+      const scale = new Set(steps.map((step) => (detected.tonic + step) % 12));
+      notes.forEach((note, i) => Object.assign(note, quantizeNote({
+        ...stablePitches[i], referencePitch: note.pitch, mode: 'snap', snapStrength, scale,
+      })));
     }
   }
   return tuningCurve ? { notes, tuning, tuningCurve } : { notes, tuning };

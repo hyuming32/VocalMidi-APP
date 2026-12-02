@@ -26,6 +26,16 @@ export class NoteEditor {
     this.original = original ? clean(original) : this.notes.map(copy);
   }
 
+  /** 重建自動轉譜基準，呼叫端可用回傳值判斷是否有手動修改。 */
+  replaceTranscription(notes) {
+    if (this.edited) return false;
+    this.notes = clean(notes);
+    this.original = this.notes.map(copy);
+    this.undoStack = [];
+    this.redoStack = [];
+    return true;
+  }
+
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
   get edited() { return !same(this.notes, this.original); }
@@ -60,7 +70,16 @@ export class NoteEditor {
     indices = this.valid(indices);
     if (!indices.length) return null;
     const notes = this.notes.map(copy);
-    for (const i of indices) notes[i].pitch = Math.max(0, Math.min(127, notes[i].pitch + semitones));
+    for (const i of indices) {
+      const n = notes[i];
+      const pitch = Math.max(0, Math.min(127, n.pitch + semitones));
+      if (pitch !== n.pitch) {
+        n.pitch = pitch;
+        delete n.cents;
+        delete n.uncertain;
+        delete n.alt;
+      }
+    }
     return this.commit(notes) ? indices : null;
   }
 

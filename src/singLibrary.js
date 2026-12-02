@@ -3,8 +3,10 @@
  * 將輕量的列表摘要與個別錄音的音訊／曲線資料分開儲存，加速首頁列表載入。
  */
 import { deletePrefix, getData, putData } from './jobstore.js';
+import { normalizeTuning } from './singSettings.js';
 
 const LIST_KEY = 'sing:library:list';
+let pendingUpdates = Promise.resolve();
 const metaKey = (id) => `sing:take:${id}:meta`;
 const audioKey = (id) => `sing:take:${id}:audio`;
 
@@ -27,7 +29,8 @@ function estimateTakeSize(take, audio) {
   const curveBytes =
     (curve.times?.byteLength || 0) +
     (curve.midi?.byteLength || 0) +
-    (curve.rmsDb?.byteLength || 0);
+    (curve.rmsDb?.byteLength || 0) +
+    (curve.aperiodicity?.byteLength || 0);
   const notesBytes =
     JSON.stringify(take?.notes || []).length +
     JSON.stringify(take?.rawNotes || []).length;
@@ -122,9 +125,14 @@ export async function saveTake(take) {
           rmsDb: take.curve.rmsDb instanceof Float64Array
             ? take.curve.rmsDb
             : Float64Array.from(take.curve.rmsDb || []),
+          ...(take.curve.aperiodicity && {
+            aperiodicity: Float64Array.from(take.curve.aperiodicity),
+          }),
         }
       : { times: new Float64Array(0), midi: new Float64Array(0), rmsDb: new Float64Array(0) },
     key: take.key ? { ...take.key } : null,
+    tuningPrefs: normalizeTuning(take.tuningPrefs),
+    noiseDb: Number.isFinite(take.noiseDb) ? take.noiseDb : undefined,
     tuning: Number.isFinite(take.tuning) ? take.tuning : 0,
     clipCount: Math.max(0, Math.round(Number(take.clipCount) || 0)),
   };
@@ -150,6 +158,7 @@ export async function saveTake(take) {
  */
 export async function getTake(id) {
   if (!id) return null;
+  await pendingUpdates;
   const [meta, audio] = await Promise.all([getData(metaKey(id)), getData(audioKey(id))]);
   if (!meta) return null;
   return {
@@ -165,7 +174,14 @@ export async function getTake(id) {
  * @param {Partial<{ title: string, notes: Array<object>, key: object | null }>} patch
  * @returns {Promise<object | null>}
  */
-export async function updateTake(id, patch) {
+export function updateTake(id, patch) {
+  // 依序完成編輯與重新轉譜的存檔，避免交錯寫入同一份中繼資料。
+  const update = pendingUpdates.then(() => writeTakeUpdate(id, patch));
+  pendingUpdates = update.catch(() => {});
+  return update;
+}
+
+async function writeTakeUpdate(id, patch) {
   const [meta, audio] = await Promise.all([getData(metaKey(id)), getData(audioKey(id))]);
   if (!meta) return null;
   const updated = {

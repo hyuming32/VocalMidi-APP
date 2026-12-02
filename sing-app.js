@@ -11,6 +11,7 @@ import {
   effectiveGateDb,
   isColorTooClose,
   loadSettings,
+  normalizeTuning,
   updateSettings,
 } from './src/singSettings.js';
 import * as singLibrary from './src/singLibrary.js';
@@ -207,6 +208,8 @@ function runWorkerAnalysis(payloadOrSamples, rate, options) {
       }));
       const transfer = segs.map((s) => s.samples.buffer);
       worker.postMessage({ segments: segs, rate, options }, transfer);
+    } else if (payloadOrSamples?.midi instanceof Float64Array) {
+      worker.postMessage({ curve: payloadOrSamples, options });
     } else {
       const copy = new Float32Array(payloadOrSamples);
       worker.postMessage({ samples: copy, rate, options }, [copy.buffer]);
@@ -924,12 +927,15 @@ async function renderHome(seq) {
               Array.isArray(loaded.segments) && loaded.segments.length > 0
                 ? loaded.segments
                 : loaded.samples;
+            const tuningPrefs = settings.tuning;
             const res = await runWorkerAnalysis(inputPayload, s.rate || 48000, {
               bpm: s.bpm || settings.bpm,
               timeSig: s.timeSig || settings.timeSig,
               countInBars: s.countInBars ?? settings.countInBars,
               latencySec: latencyMs / 1000,
               quantize: { division: 0 },
+              tuningMode: tuningPrefs.mode,
+              snapStrength: tuningPrefs.snapStrength,
               title: s.title || defaultTakeTitle(),
             });
             const id = await singLibrary.saveTake({
@@ -945,6 +951,8 @@ async function renderHome(seq) {
               curve: res.curve,
               key: res.key,
               tuning: res.tuning,
+              tuningPrefs,
+              noiseDb: res.noiseDb,
               clipCount: loaded.clipCount || 0,
             });
             await takeStore.remove(item.id);
@@ -1319,6 +1327,49 @@ async function renderSetup() {
 
 // ---------- 3. 設定 (#settings) ----------
 
+const TUNING_MODE_LABELS = {
+  fixed: '固定 A=440',
+  follow: '跟隨我的飄移',
+  snap: '吸附到調內',
+};
+
+function renderTuningControls(id, prefs, description) {
+  return `<div id="${id}" class="tuning-controls">
+    <label>音準模式
+      <select>${Object.entries(TUNING_MODE_LABELS).map(([mode, label]) =>
+        `<option value="${mode}" ${mode === prefs.mode ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    </label>
+    <label>吸附強度
+      <input type="range" min="0" max="100" step="1" value="${Math.round(prefs.snapStrength * 100)}"
+        ${prefs.mode === 'snap' ? '' : 'disabled'}>
+      <output>${Math.round(prefs.snapStrength * 100)}%</output>
+    </label>
+    <small>${description}</small>
+  </div>`;
+}
+
+function bindTuningControls(id, onChange) {
+  const root = document.getElementById(id);
+  const mode = root.querySelector('select');
+  const strength = root.querySelector('input');
+  const output = root.querySelector('output');
+  function sync(prefs, locked = false) {
+    mode.value = prefs.mode;
+    strength.value = Math.round(prefs.snapStrength * 100);
+    mode.disabled = locked;
+    strength.disabled = locked || prefs.mode !== 'snap';
+    output.value = `${strength.value}%`;
+  }
+  function change() {
+    const prefs = normalizeTuning({ mode: mode.value, snapStrength: Number(strength.value) / 100 });
+    sync(prefs);
+    onChange(prefs);
+  }
+  mode.addEventListener('change', change);
+  strength.addEventListener('input', change);
+  return sync;
+}
+
 function renderSettings() {
   let settings = loadSettings();
   let showDiag = false;
@@ -1430,6 +1481,10 @@ function renderSettings() {
       ${SVG_ICONS.chevronRight}
     </a>
 
+    <div class="card">
+      ${renderTuningControls('settings-tuning', settings.tuning, '套用於新錄音。吸附只調整接近兩個半音之間的音。')}
+    </div>
+
     <div class="card" style="padding:14px 12px;gap:14px">
       <div style="display:flex;align-items:center;justify-content:space-between">
         <h2 style="margin:0;font-size:16px;font-weight:700">對音鋼琴的顏色</h2>
@@ -1490,6 +1545,9 @@ function renderSettings() {
 
   updateColorSection();
   fillVersionLabel(document.getElementById('settings-version'));
+  bindTuningControls('settings-tuning', (tuning) => {
+    settings = updateSettings({ tuning });
+  });
 
   document.getElementById('settings-reset-colors').addEventListener('click', () => {
     settings = updateSettings({
@@ -3449,12 +3507,15 @@ async function renderRecord(seq) {
       const rec = await recorder.finishRecording();
       lastDiagnostics = { ...(lastDiagnostics || {}), recorder: rec.diagnostics };
       const title = defaultTakeTitle();
+      const tuningPrefs = loadSettings().tuning;
       const res = await runWorkerAnalysis(rec.segments, rec.rate, {
         bpm,
         timeSig,
         countInBars,
         latencySec: latencyMs / 1000,
         quantize: { division: 0 },
+        tuningMode: tuningPrefs.mode,
+        snapStrength: tuningPrefs.snapStrength,
         title,
       });
       const id = await singLibrary.saveTake({
@@ -3470,6 +3531,8 @@ async function renderRecord(seq) {
         curve: res.curve,
         key: res.key,
         tuning: res.tuning,
+        tuningPrefs,
+        noiseDb: res.noiseDb,
         clipCount: rec.clipCount || 0,
       });
       if (!disposed && seq === renderSeq) {
@@ -3681,6 +3744,13 @@ async function renderEdit(seq, takeId) {
   const duration = Math.max(0.5, take.durationSec || lastNoteEnd || 4);
 
   const editor = new NoteEditor(take.notes || [], take.rawNotes || take.notes || []);
+  let tuningPrefs = normalizeTuning(take.tuningPrefs);
+  let requestedTuning = tuningPrefs;
+  const canRetune = Boolean(take.curve?.midi?.length &&
+    take.curve.times?.length === take.curve.midi.length &&
+    take.curve.rmsDb?.length === take.curve.midi.length);
+  let tuningTimer = null;
+  let tuningRequest = 0;
   const landQuery = window.matchMedia(LANDSCAPE_MQ);
   const isTallLandscape = () => landQuery.matches && window.innerHeight > 500;
   let disposed = false;
@@ -3736,6 +3806,16 @@ async function renderEdit(seq, takeId) {
     </div>
 
     <div id="edit-chips" class="chip-row portrait-only"></div>
+    <div class="edit-tuning-row">
+      <details>
+        <summary>音準設定</summary>
+        ${renderTuningControls('edit-tuning', tuningPrefs, '用這段錄音的音高重新轉譜。吸附只調整接近兩個半音之間的音。')}
+      </details>
+      <button type="button" id="edit-next-uncertain" class="info-chip" title="跳到下一個不確定音符"></button>
+      <span id="edit-tuning-status" role="status"></span>
+      <span id="edit-uncertain-detail" hidden></span>
+      <button type="button" id="edit-use-alt" class="info-chip" hidden></button>
+    </div>
 
     <div id="edit-clip-warn" class="notice-banner notice-warn edit-clip-warn ${Number(take.clipCount) > 0 ? '' : 'hidden'}">
       <span>這段有 ${Number(take.clipCount) || 0} 處破音，音高可能不準，建議重錄。</span>
@@ -3784,6 +3864,11 @@ async function renderEdit(seq, takeId) {
     <a href="#export/${encodeURIComponent(take.id)}" id="edit-export-btn" class="btn-primary portrait-only edit-export-cta">匯出（Logic／Cubase／GarageBand）</a>
   </div>`;
 
+  const nextUncertain = document.getElementById('edit-next-uncertain');
+  const uncertaintyDetail = document.getElementById('edit-uncertain-detail');
+  const useAlt = document.getElementById('edit-use-alt');
+  const tuningStatus = document.getElementById('edit-tuning-status');
+  const syncTuningControls = bindTuningControls('edit-tuning', scheduleTuning);
   const chipsEl = document.getElementById('edit-chips');
   const timePortEl = document.getElementById('edit-time-port');
   const timeLandEl = document.getElementById('edit-time-land');
@@ -4089,6 +4174,32 @@ async function renderEdit(seq, takeId) {
   function updateEditButtons() {
     const sel = [...roll.selected].filter((i) => i >= 0 && i < editor.notes.length);
     const hasSel = sel.length > 0;
+    const count = editor.notes.reduce((total, note) => total + Number(Boolean(note.uncertain)), 0);
+    nextUncertain.textContent = `不確定音符：${count} 個`;
+    nextUncertain.disabled = count === 0;
+
+    const selected = sel.length === 1 ? editor.notes[sel[0]] : null;
+    const showCandidate = selected?.uncertain && Number.isFinite(selected.cents) &&
+      Number.isInteger(selected.alt) && selected.alt >= 0 && selected.alt <= 127;
+    uncertaintyDetail.hidden = useAlt.hidden = !showCandidate;
+    if (showCandidate) {
+      const cents = Math.round(Math.abs(selected.cents));
+      const offset = cents ? `偏${selected.cents > 0 ? '高' : '低'} ${cents}¢` : '中位音高偏差 0¢';
+      uncertaintyDetail.textContent = `${offset}，可能是 ${noteName(selected.pitch)} 或 ${noteName(selected.alt)}`;
+      useAlt.textContent = `改為 ${noteName(selected.alt)}`;
+    }
+    syncTuningControls(requestedTuning, !canRetune || editor.edited);
+    if (!canRetune) tuningStatus.textContent = '這段錄音沒有可用的音高曲線';
+    if (editor.edited) {
+      clearTimeout(tuningTimer);
+      tuningRequest++;
+      requestedTuning = tuningPrefs;
+      syncTuningControls(tuningPrefs, true);
+      tuningStatus.textContent = '已有手動修改，還原音符後可重新轉譜';
+    } else if (tuningStatus.textContent === '已有手動修改，還原音符後可重新轉譜') {
+      tuningStatus.textContent = '';
+    }
+
     let canSplit = false;
     if (sel.length === 1) {
       const n = editor.notes[sel[0]];
@@ -4123,7 +4234,11 @@ async function renderEdit(seq, takeId) {
     const key = detectKey(editor.notes) ?? take.key ?? null;
     take.notes = editor.notes.map((n) => ({ ...n }));
     take.key = key;
-    await singLibrary.updateTake(take.id, { notes: take.notes, key }).catch(() => {});
+    await singLibrary.updateTake(take.id, {
+      notes: take.notes, key, rawNotes: take.rawNotes, tuning: take.tuning, tuningPrefs,
+    }).catch(() => {
+      if (!disposed) tuningStatus.textContent = '錄音修改儲存失敗';
+    });
   }
 
   function scheduleSave() {
@@ -4136,11 +4251,59 @@ async function renderEdit(seq, takeId) {
     player.markMidiDirty();
     roll.draw();
     updateChips();
+    document.getElementById('edit-empty-hint').classList.toggle('hidden', editor.notes.length > 0);
     updateEditButtons();
     syncPianoAt(roll.playhead);
     pianoCtrl.setSongRange(computeSongRange(editor.notes));
     scheduleSave();
   }
+
+  function scheduleTuning(prefs) {
+    clearTimeout(tuningTimer);
+    const request = ++tuningRequest;
+    requestedTuning = prefs;
+    tuningStatus.textContent = '重新轉譜中…';
+    tuningTimer = setTimeout(async () => {
+      try {
+        const result = await runWorkerAnalysis(take.curve, null, {
+          bpm, noiseDb: take.noiseDb, quantize: { division: 0 },
+          tuningMode: prefs.mode, snapStrength: prefs.snapStrength,
+        });
+        if (disposed || request !== tuningRequest || !editor.replaceTranscription(result.notes)) return;
+        tuningPrefs = prefs;
+        take.rawNotes = editor.original;
+        take.key = result.key;
+        take.tuning = result.tuning;
+        tuningStatus.textContent = '';
+        roll.fitPitchRange();
+        afterEdit([]);
+        void flushSave();
+      } catch (err) {
+        if (disposed || request !== tuningRequest) return;
+        requestedTuning = tuningPrefs;
+        syncTuningControls(tuningPrefs, editor.edited);
+        tuningStatus.textContent = '重新轉譜失敗，請再試一次';
+        pushLog(`重新轉譜失敗：${err.message}`);
+      }
+    }, 150);
+  }
+
+  nextUncertain.addEventListener('click', () => {
+    const indices = editor.notes.flatMap((note, i) => note.uncertain ? [i] : []);
+    const selection = [...roll.selected];
+    const current = selection.length === 1 ? selection[0] : -1;
+    const next = indices.find((i) => i > current) ?? indices[0];
+    if (next !== undefined) roll.selectAndReveal(next);
+  });
+
+  useAlt.addEventListener('click', () => {
+    const selection = [...roll.selected];
+    if (selection.length !== 1) return;
+    const note = editor.notes[selection[0]];
+    if (!note?.uncertain || !Number.isInteger(note.alt) || Math.abs(note.alt - note.pitch) !== 1) return;
+    const updated = editor.transpose(selection, note.alt - note.pitch);
+    if (updated) afterEdit(updated);
+  });
 
   function runEditOp(op) {
     const sel = [...roll.selected];
@@ -4223,6 +4386,7 @@ async function renderEdit(seq, takeId) {
   return () => {
     disposed = true;
     landQuery.removeEventListener('change', onOrientationChange);
+    clearTimeout(tuningTimer);
     if (saveTimer) void flushSave();
     editMetronome?.dispose();
     editVolCleanup?.();

@@ -2903,3 +2903,63 @@ button:disabled {
 .rt-quiet-warn.hidden {
   display: none;
 }
+
+.tuning-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.tuning-controls label,
+.edit-tuning-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tuning-controls select {
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid #e3e7ef;
+  border-radius: 8px;
+  padding: 4px;
+  font: inherit;
+}
+
+.tuning-controls input {
+  width: 112px;
+  accent-color: var(--accent);
+}
+
+.tuning-controls small {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+.edit-tuning-row {
+  order: 4;
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+.edit-tuning-row details[open] {
+  flex-basis: 100%;
+}
+
+.edit-tuning-row summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.edit-tuning-row button {
+  color: var(--ink);
+  font: inherit;
+  min-height: 30px;
+}
+
+.edit-tuning-row button:disabled,
+#edit-tuning-status {
+  color: var(--muted);
+}
