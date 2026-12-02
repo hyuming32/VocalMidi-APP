@@ -7,7 +7,7 @@ import { PianoRoll } from '../roll.js';
 
 export class SingPianoRoll extends PianoRoll {
   constructor(canvas, options = {}) {
-    super(canvas, { pitchZoom: true, minPitchSpan: 12, maxPitchSpan: 60, ...options });
+    super(canvas, { showUncertainty: true, pitchZoom: true, minPitchSpan: 12, maxPitchSpan: 60, ...options });
     this.bpm = options.bpm || 96;
     this.timeSig = options.timeSig || { num: 4, den: 4 };
     this._longPressTimer = null;
@@ -77,6 +77,18 @@ export class SingPianoRoll extends PianoRoll {
     this.viewStart = start;
     this._clampView();
     this.scheduleDraw();
+  }
+
+  selectAndReveal(index) {
+    const note = this.editor.notes[index];
+    if (!note) return;
+    this.selected = new Set([index]);
+    if (note.pitch < this.pitchBottom + 1 || note.pitch > this.pitchBottom + this.pitchSpan - 1) {
+      this.pitchBottom = note.pitch - this.pitchSpan / 2;
+      this._clampView();
+    }
+    this.setPlayhead(note.start, { autoScroll: true });
+    this.onPlayheadChange(this.playhead);
   }
 
   _setupMultiSelectTouch() {

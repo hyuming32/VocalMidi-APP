@@ -1,7 +1,7 @@
 /**
  * 離線唱歌轉 MIDI 處理 Worker：接收單段或分段錄音 PCM 並呼叫 processTake / processSegments。
  */
-import { processSegments, processTake } from './sing.js';
+import { processSegments, processTake, transcribeTakeCurve } from './sing.js';
 
 /**
  * 執行唱歌轉 MIDI 核心運算，並整理回傳資料與 transferable 清單（抽離供 Node 測試）。
@@ -9,7 +9,10 @@ import { processSegments, processTake } from './sing.js';
  * @returns {{ payload: object, transferables: ArrayBuffer[] }}
  */
 export function runSingTask(input) {
-  const { samples, segments, rate, options = {} } = input || {};
+  const { samples, segments, curve, rate, options = {} } = input || {};
+  if (curve) {
+    return { payload: { type: 'done', ...transcribeTakeCurve(curve, options) }, transferables: [] };
+  }
   let res;
   if (Array.isArray(segments)) {
     res = processSegments(segments, rate, options);
@@ -26,8 +29,10 @@ export function runSingTask(input) {
       times: res.curve.times,
       midi: res.curve.midi,
       rmsDb: res.curve.rmsDb,
+      aperiodicity: res.curve.aperiodicity,
     },
     tuning: res.tuning,
+    noiseDb: res.noiseDb,
     key: res.key,
     trimmed: res.trimmed,
     rate: res.rate,

@@ -376,19 +376,17 @@ function measureCountInNoiseFloor(samples, rate, { bpm, timeSig, countInBars, la
   return noiseFloorDb(samples, rate, { seconds: measureSec, excludeRangesSec });
 }
 
-function runTakeAnalysisPipeline(trimmed, rate, {
+/** 從已有的音高曲線轉譜，錄音分析與編輯頁共用。 */
+export function transcribeTakeCurve(curve, {
   noiseDb = -60,
   bpm = 120,
-  timeSig = { num: 4, den: 4 },
   quantize: quantizeOpts = { division: 16, triplet: false, strength: 1 },
   velocity = 'level',
   legato = false,
-  title = 'Vocal',
+  tuningMode = 'follow',
+  snapStrength = 0.5,
 } = {}) {
-  const num = timeSig?.num ?? 4;
-  const den = timeSig?.den ?? 4;
-  const curve = analyzeTake(trimmed, rate, { noiseDb });
-  const transcribed = transcribe(curve);
+  const transcribed = transcribe(curve, { tuningMode, snapStrength });
   let notes = refineOnsets(transcribed.notes, curve, { noiseDb });
   notes = mergeSlides(notes, curve);
   if (quantizeOpts) {
@@ -398,23 +396,25 @@ function runTakeAnalysisPipeline(trimmed, rate, {
     notes = fillGaps(notes, 60 / bpm / 8);
   }
   notes = applyVelocity(notes, velocity);
+  return { notes, tuning: transcribed.tuning, key: detectKey(notes) };
+}
 
-  const key = detectKey(notes);
+function runTakeAnalysisPipeline(trimmed, rate, {
+  noiseDb = -60,
+  bpm = 120,
+  timeSig = { num: 4, den: 4 },
+  title = 'Vocal',
+  ...options
+} = {}) {
+  const num = timeSig?.num ?? 4;
+  const den = timeSig?.den ?? 4;
+  const curve = analyzeTake(trimmed, rate, { noiseDb });
+  const { notes, tuning, key } = transcribeTakeCurve(curve, { ...options, noiseDb, bpm });
   const midiBytes = writeMidi(notes, { bpm, firstBeat: 0, key, timeSig: { num, den }, name: title });
   const wavBytes = encodeWav([trimmed], rate);
   const fileBase = buildFileBase(title, bpm);
 
-  return {
-    notes,
-    curve,
-    tuning: transcribed.tuning,
-    key,
-    trimmed,
-    rate,
-    midiBytes,
-    wavBytes,
-    fileBase,
-  };
+  return { notes, curve, tuning, key, trimmed, rate, midiBytes, wavBytes, fileBase, noiseDb };
 }
 
 export function processTake(samples, rate, {
@@ -426,6 +426,8 @@ export function processTake(samples, rate, {
   velocity = 'level',
   legato = false,
   title = 'Vocal',
+  tuningMode = 'follow',
+  snapStrength = 0.5,
 } = {}) {
   const num = timeSig?.num ?? 4;
   const den = timeSig?.den ?? 4;
@@ -440,6 +442,8 @@ export function processTake(samples, rate, {
     velocity,
     legato,
     title,
+    tuningMode,
+    snapStrength,
   });
 }
 
@@ -530,6 +534,8 @@ export function processSegments(segments, rate, {
   velocity = 'level',
   legato = false,
   title = 'Vocal',
+  tuningMode = 'follow',
+  snapStrength = 0.5,
 } = {}) {
   const num = timeSig?.num ?? 4;
   const den = timeSig?.den ?? 4;
@@ -562,5 +568,7 @@ export function processSegments(segments, rate, {
     velocity,
     legato,
     title,
+    tuningMode,
+    snapStrength,
   });
 }

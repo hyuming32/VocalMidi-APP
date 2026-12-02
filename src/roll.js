@@ -24,6 +24,7 @@ export class PianoRoll {
     this.onChange = onChange || (() => {});
     this.onPlayheadChange = onPlayheadChange || (() => {});
 
+    this.showUncertainty = Boolean(options.showUncertainty);
     this.selected = new Set();
     this.multiSelect = false;
     this.playhead = 0;
@@ -381,10 +382,14 @@ export class PianoRoll {
       const sel = this.selected.has(i);
       g.fillStyle = sel ? '#60a5fa' : '#3b82f6';
       g.fillRect(nx, ny, nw, nh);
-      if (sel) {
-        g.strokeStyle = '#fde047';
-        g.lineWidth = 2;
+      const uncertain = this.showUncertainty && n.uncertain;
+      if (sel || uncertain) {
+        g.save();
+        g.strokeStyle = uncertain ? '#fde68a' : '#fde047';
+        g.lineWidth = sel ? 2 : 1.5;
+        if (uncertain) g.setLineDash([3, 2]);
         g.strokeRect(nx, ny, nw, nh);
+        g.restore();
       }
     }
 

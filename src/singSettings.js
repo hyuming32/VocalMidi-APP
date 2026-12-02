@@ -58,6 +58,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   calibration: { speaker: null },
   noiseGateDb: -45,
   noiseCalibrated: false,
+  tuning: { mode: 'follow', snapStrength: 0.5 },
   exportPrefs: {
     target: 'logic',
     quantize: 0,
@@ -218,6 +219,16 @@ function clampVol(v, fallback) {
   return Number.isFinite(n) ? Math.max(0, Math.min(2, Math.round(n * 100) / 100)) : fallback;
 }
 
+export function normalizeTuning(raw) {
+  const defaults = DEFAULT_SETTINGS.tuning;
+  return {
+    mode: ['fixed', 'follow', 'snap'].includes(raw?.mode) ? raw.mode : defaults.mode,
+    snapStrength: Number.isFinite(raw?.snapStrength)
+      ? Math.max(0, Math.min(1, raw.snapStrength))
+      : defaults.snapStrength,
+  };
+}
+
 export function normalizeSettings(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const d = DEFAULT_SETTINGS;
@@ -262,6 +273,7 @@ export function normalizeSettings(raw) {
       vocal: clampVol(src.playback?.vocal, d.playback.vocal),
       midi: clampVol(src.playback?.midi, d.playback.midi),
     },
+    tuning: normalizeTuning(src.tuning),
     rangeName,
     myRange,
     pianoOctaveShift,
@@ -354,6 +366,7 @@ export function updateSettings(patch, storage = defaultStorage()) {
   const next = {
     ...current,
     ...(patch || {}),
+    tuning: { ...current.tuning, ...patch?.tuning },
     metronome: {
       ...current.metronome,
       ...(patch?.metronome || {}),
