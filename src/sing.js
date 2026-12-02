@@ -80,15 +80,16 @@ export function noiseFloorDb(samples, rate, { seconds = 0.8, excludeRangesSec = 
  * 針對麥克風清唱參數執行音高追蹤與曲線清理。
  * @param {Float32Array} samples 單聲道音訊樣本
  * @param {number} rate 取樣率（Hz）
- * @param {{ noiseDb?: number }} [options] 選項
+ * @param {{ noiseDb?: number, noiseMarginDb?: number, localGateDb?: number, highpassHz?: number, viterbi?: boolean }} [options] 選項
  * @returns {{ times: Float64Array, midi: Float64Array, rmsDb: Float64Array, aperiodicity: Float64Array }} 清理後的音高曲線
  */
-export function analyzeTake(samples, rate, { noiseDb = -60 } = {}) {
-  const gateDb = Math.max(-65, noiseDb + 12);
+export function analyzeTake(samples, rate, { noiseDb = -60, noiseMarginDb = 10, localGateDb = 34, ...pitchOptions } = {}) {
+  const gateDb = Math.max(-65, noiseDb + noiseMarginDb);
   const raw = track(samples, null, rate, {
     gateDb,
     relativeGateDb: 45,
-    localGateDb: 1e9,
+    localGateDb,
+    ...pitchOptions,
   });
   return clean(raw);
 }

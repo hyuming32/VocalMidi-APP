@@ -27,19 +27,60 @@ function gradient(a) {
   return g;
 }
 
-export function estimateTuning(curve) {
-  const values = [];
+// 保留全曲偏音的數值回傳，並讓轉譜選用局部偏音曲線。
+export function estimateTuning(curve, { withCurve = false } = {}) {
+  const windowSec = 8;
+  const windows = [];
+  const total = { c: 0, sn: 0, count: 0 };
+  const origin = withCurve ? (curve.times[0] ?? 0) : 0;
+  const duration = withCurve ? (curve.times.at(-1) ?? origin) - origin : 0;
+  const windowCount = Math.max(1, Math.ceil(duration / windowSec));
   for (const [start, stop] of runs(Array.from(curve.midi, Number.isFinite))) {
     if (stop - start < SMOOTH + 2) continue;
     const h = SMOOTH >> 1;
     const s = smooth(curve.midi.subarray(start, stop), SMOOTH).subarray(h, stop - start - h);
     const g = gradient(s);
-    for (let i = 0; i < s.length; i++) if (Math.abs(g[i]) < 0.03) values.push(s[i]);
+    for (let i = 0; i < s.length; i++) {
+      if (Math.abs(g[i]) >= 0.03) continue;
+      const angle = 2 * Math.PI * (s[i] - roundHalfEven(s[i]));
+      const c = Math.cos(angle), sn = Math.sin(angle);
+      total.c += c; total.sn += sn; total.count++;
+      if (withCurve) {
+        const index = Math.min(windowCount - 1, Math.floor((curve.times[start + h + i] - origin) / windowSec));
+        const bin = windows[index] ??= { c: 0, sn: 0, count: 0 };
+        bin.c += c; bin.sn += sn; bin.count++;
+      }
+    }
   }
-  if (values.length < 30) return 0.0;
-  let c = 0, sn = 0;
-  for (const m of values) { const a = 2 * Math.PI * (m - roundHalfEven(m)); c += Math.cos(a); sn += Math.sin(a); }
-  return Math.atan2(sn / values.length, c / values.length) / (2 * Math.PI);
+  const mean = ({ c, sn }) => Math.atan2(sn, c) / (2 * Math.PI);
+  const tuning = total.count >= 30 ? mean(total) : 0;
+  if (!withCurve) return tuning;
+  let previous = tuning;
+  const tuningCurve = Array.from({ length: windowCount }, (_, i) => {
+    const start = i * windowSec;
+    const bin = windows[i];
+    let local = tuning;
+    if (bin?.count >= 30) {
+      const offset = mean(bin);
+      // 跨越 ±50 cents 時，選與前一窗最近的等價偏音。
+      local = offset + Math.round(previous - offset);
+    }
+    previous = local;
+    return { time: origin + (start + Math.min(duration, start + windowSec)) / 2, tuning: local };
+  });
+  return { tuning, tuningCurve };
+}
+
+function correctTuning(curve, tuning, tuningCurve) {
+  let window = 0;
+  return curve.midi.map((pitch, i) => {
+    if (!tuningCurve) return pitch - tuning;
+    const time = curve.times[i];
+    while (window + 1 < tuningCurve.length && tuningCurve[window + 1].time < time) window++;
+    const a = tuningCurve[window], b = tuningCurve[window + 1];
+    const blend = b ? clip((time - a.time) / (b.time - a.time), 0, 1) : 0;
+    return pitch - (a.tuning + blend * ((b?.tuning ?? a.tuning) - a.tuning));
+  });
 }
 
 function settled(m, i, tuning, lookahead = 15, slope = 0.1) {
@@ -87,33 +128,72 @@ export function findPeaks(x, prominence, distance) {
   });
 }
 
-function segment(m, level, tuning, { change = 0.7, hold = 3, smoothSize = SEGMENT_SMOOTH, dipDb = 6.0, dipGap = 10 } = {}) {
+// 顫音會跨過中心、反向再回來；持續停在新音高或大幅跳進仍可切分。
+function vibratoReturn(m, first, center) {
+  const direction = Math.sign(m[Math.min(first + 2, m.length - 1)] - center);
+  const before = Math.max(0, first - 12), limit = Math.min(m.length, first + 16);
+  let opposite = false, peak = 0, returned = false;
+  for (let i = before; i < limit; i++) {
+    const d = direction * (m[i] - center);
+    if (Math.abs(d) > 1.5) return false;
+    if (d < -0.30) opposite = true;
+    if (i >= first) {
+      if (peak >= 0.65 && Math.abs(d) < 0.30) returned = true;
+      peak = Math.max(peak, d);
+    }
+  }
+  return returned && opposite;
+}
+
+function verifiedDip(level, aperiodicity, d) {
+  const rise = Math.max(...level.subarray(d + 1, d + 4)) - level[d];
+  if (rise >= 2) return true;
+  if (!aperiodicity) return false;
+  const edge = Math.max(aperiodicity[Math.max(0, d - 3)], aperiodicity[Math.min(level.length - 1, d + 3)]);
+  const peak = Math.max(...aperiodicity.subarray(Math.max(0, d - 1), d + 2));
+  return peak >= 0.16 && peak - edge >= 0.05;
+}
+
+function segment(m, level, aperiodicity, { change, vibratoCheck, repeatDetection, fastChanges }) {
+  const hold = fastChanges ? 4 : 3, unlock = fastChanges ? 8 : 20;
+  const smoothSize = fastChanges ? 7 : SEGMENT_SMOOTH;
+  const dipDb = repeatDetection ? 2.5 : 6, dipGap = repeatDetection ? 7 : 10;
   const s = smooth(m, smoothSize), n = m.length;
   const bounds = new Map([[0, false]]);
-  let current = roundHalfEven(median(m, 0, Math.min(5, n)) - tuning);
+  let initial = median(m, 0, Math.min(5, n));
+  if (vibratoCheck && n >= 18) {
+    const center = median(s, 0, 18);
+    if (vibratoReturn(m, 3, center)) initial = center;
+  }
+  let current = roundHalfEven(initial);
   let streak = 0, first = 0, last = 0, arrived = true;
   for (let i = 0; i < n; i++) {
     if (!arrived) {
-      arrived = Math.abs(s[i] - tuning - current) < 0.5 || i - last > 20;
+      arrived = Math.abs(s[i] - current) < 0.5 || i - last > unlock;
       if (!arrived) continue;
     }
-    if (Math.abs(s[i] - tuning - current) > change) {
+    if (Math.abs(s[i] - current) > change) {
       if (streak === 0) first = i;
       streak++;
       if (streak >= hold) {
         let b = first;
-        while (b > last + 1 && Math.abs(s[b - 1] - tuning - current) > 0.5) b--;
-        current = settled(m, first, tuning);
+        while (b > last + 1 && Math.abs(s[b - 1] - current) > 0.5) b--;
+        if (vibratoCheck && vibratoReturn(m, first, current)) {
+          streak = 0;
+          continue;
+        }
+        current = settled(m, first, 0);
         bounds.set(b, false);
         last = b; streak = 0; arrived = false;
       }
     } else streak = 0;
   }
   if (n > 2 * dipGap) {
-    const lv = smooth(level, 3);
+    const lv = repeatDetection ? level : smooth(level, 3);
     const neg = lv.map((v) => -v);
     for (const d of findPeaks(neg, dipDb, dipGap)) {
-      if (d >= (dipGap >> 1) && d <= n - (dipGap >> 1) && [...bounds.keys()].every((b) => Math.abs(d - b) > 3)) bounds.set(d, true);
+      if (d >= (dipGap >> 1) && d <= n - (dipGap >> 1) &&
+        (!repeatDetection || verifiedDip(level, aperiodicity, d)) && [...bounds.keys()].every((b) => Math.abs(d - b) > 3)) bounds.set(d, true);
     }
   }
   const keys = [...bounds.keys()].sort((a, b) => a - b);
@@ -121,15 +201,23 @@ function segment(m, level, tuning, { change = 0.7, hold = 3, smoothSize = SEGMEN
 }
 
 /** 回傳 { notes: [{start, end, pitch, velocity}], tuning } */
-export function transcribe(curve, { minNote = 0.08, tuning = null, change = 0.7 } = {}) {
+export function transcribe(curve, { minNote = 0.08, tuning = null, change = 0.7,
+  adaptiveTuning = true, vibratoCheck = true, repeatDetection = true, fastChanges = true } = {}) {
   const frame = FRAME_SECONDS;
-  if (tuning === null || tuning === undefined) tuning = estimateTuning(curve);
+  let tuningCurve;
+  if (tuning == null) {
+    if (adaptiveTuning) ({ tuning, tuningCurve } = estimateTuning(curve, { withCurve: true }));
+    else tuning = estimateTuning(curve);
+  }
+  const corrected = correctTuning(curve, tuning, tuningCurve);
   const peak = curve.rmsDb.length ? percentile(curve.rmsDb, 99) : 0;
   const notes = [];
   const minFrames = Math.max(1, roundHalfEven(minNote / frame));
   for (const [start, stop] of runs(Array.from(curve.midi, Number.isFinite))) {
-    const m = curve.midi.subarray(start, stop), level = curve.rmsDb.subarray(start, stop);
-    const raw = segment(m, level, tuning, { change }).map(([a, b, e]) => [a, b, roundHalfEven(median(m, a, b) - tuning), e]);
+    const m = corrected.subarray(start, stop), level = curve.rmsDb.subarray(start, stop);
+    const aperiodicity = curve.aperiodicity?.subarray(start, stop);
+    const raw = segment(m, level, aperiodicity, { change, vibratoCheck, repeatDetection, fastChanges })
+      .map(([a, b, e]) => [a, b, roundHalfEven(median(m, a, b)), e]);
     const merged = [];
     for (const piece of raw) {
       const prev = merged[merged.length - 1];
@@ -152,5 +240,5 @@ export function transcribe(curve, { minNote = 0.08, tuning = null, change = 0.7 
       notes.push({ start: Math.max(0, begin), end, pitch, velocity });
     }
   }
-  return { notes, tuning };
+  return tuningCurve ? { notes, tuning, tuningCurve } : { notes, tuning };
 }
