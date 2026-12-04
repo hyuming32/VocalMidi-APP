@@ -1693,7 +1693,9 @@ function renderRange() {
       myRange: settings.myRange,
       onSelectRange(nextName) {
         settings = updateSettings({ rangeName: nextName, pianoOctaveShift: 0 });
+        const keepY = window.scrollY;
         renderContent();
+        window.scrollTo(0, keepY); // 重畫後維持原本的捲動位置，不跳回頂
       },
     });
   }
@@ -4758,11 +4760,21 @@ function resetScrollTop() {
   document.body.scrollTop = 0;
 }
 
+function scrollToBottom() {
+  const el = document.scrollingElement || document.documentElement;
+  window.scrollTo(0, el.scrollHeight);
+}
+
 window.addEventListener('hashchange', () => {
   resetScrollTop();
   void renderRoute().then(() => {
-    resetScrollTop();
-    requestAnimationFrame(resetScrollTop);
+    // 音域頁：進來就停在底部，讓「下一步：錄音設定／進階設定」一眼看到；其他頁一律回到最頂
+    const settle = parseHash(window.location.hash).view === 'range' ? scrollToBottom : resetScrollTop;
+    settle();
+    requestAnimationFrame(() => {
+      settle();
+      setTimeout(settle, 120);
+    });
   });
 });
 void renderRoute();
