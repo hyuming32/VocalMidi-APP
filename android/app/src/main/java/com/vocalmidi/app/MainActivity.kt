@@ -98,6 +98,10 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         webView = WebView(this).apply {
+            // 彈琴長按時 WebView 會觸發長按震動（觸覺回饋），App 不需要，全部關閉
+            isHapticFeedbackEnabled = false
+            isLongClickable = false
+            setOnLongClickListener { true }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
