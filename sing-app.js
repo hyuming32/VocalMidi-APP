@@ -1610,6 +1610,13 @@ function renderSettings() {
 
 function renderRange() {
   let settings = loadSettings();
+  const rangeBackHref = (() => {
+    try {
+      return sessionStorage.getItem(RANGE_ORIGIN_KEY) === 'settings' ? '#settings' : '#home';
+    } catch {
+      return '#home';
+    }
+  })();
 
   function getSelectedLabelAndSpan() {
     if (settings.rangeName === MY_RANGE_NAME && settings.myRange) {
@@ -1640,7 +1647,7 @@ function renderRange() {
 
     appEl.innerHTML = `<div class="page" id="view-range" data-view="range">
       <div class="topbar">
-        <a href="#settings" id="range-back-btn" class="icon-btn back-btn" aria-label="返回">${SVG_ICONS.back}</a>
+        <a href="${rangeBackHref}" id="range-back-btn" class="icon-btn back-btn" aria-label="返回">${SVG_ICONS.back}</a>
         <h1>音域</h1>
       </div>
 
@@ -1673,6 +1680,11 @@ function renderRange() {
           <span id="range-accom-land" style="font-weight:700">${esc(accom.landscape.label)}</span>
         </div>
         <span style="font-size:12px;color:var(--muted);line-height:1.5">測過音域：鍵盤從你的最低音開始排，往上確保最高音也在鍵盤上。沒測過：照所選聲部的最低音。錄音頁仍可用 ◀ ▶ 臨時切換八度。</span>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:auto;padding-top:4px">
+        <a href="#setup" id="range-next-setup-btn" class="btn-primary">下一步：錄音設定</a>
+        <a href="#settings" id="range-advanced-btn" class="btn-outline">進階設定</a>
       </div>
     </div>`;
 
@@ -4695,6 +4707,9 @@ async function renderExport(seq, takeId) {
 
 // ---------- 路由器 ----------
 
+let prevRouteView = null;
+const RANGE_ORIGIN_KEY = 'vocalmidi.rangeOrigin';
+
 async function renderRoute() {
   const seq = ++renderSeq;
   if (currentCleanup) {
@@ -4705,6 +4720,13 @@ async function renderRoute() {
   }
 
   const route = parseHash(window.location.hash);
+  // 記住音域頁是從哪進來的（首頁／設定），讓返回鍵回到使用者實際來的地方
+  if ((route.view === 'range' || route.view === 'range-test') && (prevRouteView === 'home' || prevRouteView === 'settings')) {
+    try {
+      sessionStorage.setItem(RANGE_ORIGIN_KEY, prevRouteView);
+    } catch {}
+  }
+  prevRouteView = route.view;
   let cleanup = null;
   if (route.view === 'home') cleanup = await renderHome(seq);
   else if (route.view === 'takes') cleanup = await renderTakes(seq);
