@@ -4747,5 +4747,22 @@ async function renderRoute() {
   }
 }
 
-window.addEventListener('hashchange', () => void renderRoute());
+// iOS 26 會在「內容碰到上緣」時於狀態列下方蓋一層模糊；換頁後若文件停在非 0 的捲動位置就會觸發。
+// 關掉瀏覽器自動還原捲動，並在每次換頁後回到最頂。
+try {
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+} catch {}
+function resetScrollTop() {
+  window.scrollTo(0, 0);
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+}
+
+window.addEventListener('hashchange', () => {
+  resetScrollTop();
+  void renderRoute().then(() => {
+    resetScrollTop();
+    requestAnimationFrame(resetScrollTop);
+  });
+});
 void renderRoute();
