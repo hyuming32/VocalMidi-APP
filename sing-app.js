@@ -4,6 +4,7 @@
  */
 import './version.js';
 import './src/ui/noZoom.js';
+import { nativeSaveFile, nativeShareFile } from './src/native-bridge.js';
 import {
   DEFAULT_SETTINGS,
   LIT_SWATCHES,
@@ -87,7 +88,7 @@ const APP_VERSION = self.APP_VERSION || 'dev';
 const APP_BUILD = self.APP_BUILD || '';
 const APP_VERSION_TEXT = `${APP_VERSION}${APP_BUILD ? ` · ${APP_BUILD}` : ''}`;
 
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && !window.VocalMidiNative) {
   navigator.serviceWorker.register('sw.js').then((reg) => reg.update().catch(() => {})).catch(() => {});
 }
 
@@ -111,7 +112,7 @@ function getCacheVersion(timeoutMs = 1500) {
 // 把「版本 x · 日期」填進 el；離線快取版本不同時加上提示與重新載入按鈕。
 async function fillVersionLabel(el) {
   if (!el) return;
-  el.textContent = `版本 ${APP_VERSION_TEXT}`;
+  el.textContent = `版本 v${APP_VERSION} · ${APP_BUILD.slice(0, 10)}`;
   const cache = await getCacheVersion();
   if (!el.isConnected || !cache?.appVersion) return;
   const same = cache.appVersion === APP_VERSION && (cache.appBuild || '') === APP_BUILD;
@@ -737,6 +738,10 @@ function createTakesListController({
 }
 
 function triggerDownload(bytes, mime, filename) {
+  if (window.VocalMidiNative) {
+    nativeSaveFile(bytes, mime, filename);
+    return;
+  }
   const blob = new Blob([bytes], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -749,6 +754,7 @@ function triggerDownload(bytes, mime, filename) {
 }
 
 function canShareFiles() {
+  if (window.VocalMidiNative?.shareFile) return true;
   try {
     if (typeof navigator === 'undefined' || typeof navigator.canShare !== 'function') return false;
     const dummy = new File([new Uint8Array([1])], 'test.mid', { type: 'audio/midi' });
@@ -839,7 +845,7 @@ async function renderHome(seq) {
       </div>
     </div>
 
-    <div style="margin-top:auto;font-size:12px;color:var(--muted);text-align:center">VocalMIDI · 唱歌轉 MIDI<br><span id="home-version"></span></div>
+    <div style="margin-top:auto;font-size:12px;color:var(--muted);text-align:center">VocalMIDI Fun2young 唱歌轉MIDI<br><span id="home-version"></span></div>
   </div>`;
   fillVersionLabel(document.getElementById('home-version'));
 
@@ -4632,6 +4638,18 @@ async function renderExport(seq, takeId) {
     shareBtn.addEventListener('click', async () => {
       const { files: picked, fileBase } = collectFiles();
       if (!picked.length) return;
+      if (window.VocalMidiNative?.shareFile) {
+        if (picked.length === 1) {
+          await nativeShareFile(picked[0].data, picked[0].mime, picked[0].name);
+        } else {
+          await nativeShareFile(
+            createZip(picked.map((f) => ({ name: f.name, data: f.data }))),
+            'application/zip',
+            `${fileBase}.zip`,
+          );
+        }
+        return;
+      }
       const files = picked.map((f) => new File([f.data], f.name, { type: f.mime }));
       try {
         await navigator.share({ files });

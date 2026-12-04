@@ -10,7 +10,7 @@ const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.j
   'src/roll.js', 'src/player.js',
   'src/key.js', 'src/latency.js', 'src/sing.js', 'src/sing.worker.js',
   'src/metronome.js', 'src/recorder.js', 'src/takeStore.js',
-  'src/singSettings.js', 'src/noiseGate.js', 'src/singLibrary.js', 'src/takeListModel.js', 'src/singExport.js', 'src/zip.js',
+  'src/singSettings.js', 'src/noiseGate.js', 'src/singLibrary.js', 'src/takeListModel.js', 'src/singExport.js', 'src/zip.js', 'src/native-bridge.js',
   'src/mic/capture.worklet.js', 'src/mic/fftLite.js', 'src/mic/pitch.worker.js', 'src/mic/pitchConfig.js',
   'src/mic/pitchTracker.js', 'src/mic/sampleRate.js', 'src/mic/yin.js',
   'src/range/notes.js', 'src/range/vocalRange.js', 'src/range/rangeMeasure.js', 'src/range/accompanimentRange.js',
