@@ -12,6 +12,7 @@ import {
 import { noteName } from '../range/notes.js';
 import { renderAdditiveNote } from './additivePiano.js';
 import { clampPianoHeight, resolveDrawerPointerEnd } from './pianoDrawer.js';
+import { PianoSampleBank, findNearestSample } from './pianoSamples.js';
 
 /** 橫向版面媒體查詢（手機橫拿 <= 500px，或觸控平板橫拿） */
 export const LANDSCAPE_MQ =
@@ -359,9 +360,16 @@ function svgEl(tag, attrs = {}) {
   return el;
 }
 
-/** 加法合成鋼琴觸鍵合成器（使用 AdditivePiano 預渲染音色快取，支援多指複音與自然釋音） */
+function getNativeKeySynth() {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.VocalMidiNative;
+  return bridge && typeof bridge.nativeNoteOn === 'function' ? bridge : null;
+}
+
+/** 加法合成鋼琴觸鍵合成器（Android APK 改用原生低延遲音訊；網頁版使用 AdditivePiano 預渲染音色快取） */
 class KeySynth {
   constructor() {
+    this._native = getNativeKeySynth();
     this.ctx = null;
     this.voices = new Map();
     this.bufferCache = new Map();
@@ -371,10 +379,17 @@ class KeySynth {
     this._prewarmQueuedSet = new Set();
     this._prewarmHandle = null;
     this._prewarmIsIdle = false;
-    this._createContext();
+    this.sampleBank = this._native ? null : new PianoSampleBank();
+    if (this._native) {
+      if (typeof this._native.nativeSynthPrepare === 'function') {
+        this._native.nativeSynthPrepare();
+      }
+    } else {
+      this._createContext();
+    }
   }
   _createContext() {
-    if (this.ctx || this._disposed) return this.ctx;
+    if (this._native || this.ctx || this._disposed) return this.ctx;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     try {
@@ -386,14 +401,27 @@ class KeySynth {
         this.ctx = null;
       }
     }
+    if (this.ctx && this.sampleBank) {
+      this.sampleBank.attachContext(this.ctx);
+    }
     return this.ctx;
   }
   unlock() {
+    if (this._disposed) return;
+    if (this._native) {
+      if (typeof this._native.nativeSynthPrepare === 'function') {
+        this._native.nativeSynthPrepare();
+      }
+      return;
+    }
     this._ensure();
   }
   _ensure() {
-    if (this._disposed) return null;
+    if (this._native || this._disposed) return null;
     if (!this.ctx) this._createContext();
+    if (this.ctx && this.sampleBank) {
+      this.sampleBank.attachContext(this.ctx);
+    }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
@@ -418,8 +446,17 @@ class KeySynth {
   /** 排入閒置預渲染佇列（每次僅算 1 個鍵，避免卡住主執行緒） */
   prewarm(midis) {
     if (this._disposed) return;
+    if (this._native) {
+      if (typeof this._native.nativeSynthPrepare === 'function') {
+        this._native.nativeSynthPrepare();
+      }
+      return;
+    }
     const ctx = this.ctx || this._createContext();
     if (!ctx) return;
+    if (this.sampleBank) {
+      this.sampleBank.attachContext(ctx);
+    }
     if (this.cachedSampleRate && this.cachedSampleRate !== ctx.sampleRate) {
       this.bufferCache.clear();
       this._prewarmQueue.length = 0;
@@ -450,6 +487,9 @@ class KeySynth {
     if (this._disposed) return;
     const ctx = this.ctx || this._createContext();
     if (!ctx) return;
+    if (this.sampleBank) {
+      this.sampleBank.attachContext(ctx);
+    }
     while (this._prewarmQueue.length > 0) {
       const midi = this._prewarmQueue.shift();
       this._prewarmQueuedSet.delete(midi);
@@ -463,13 +503,28 @@ class KeySynth {
     }
   }
   noteOn(midi) {
+    if (this._disposed) return;
+    if (this._native) {
+      if (Number.isInteger(midi)) {
+        this._native.nativeNoteOn(midi);
+      }
+      return;
+    }
     const ctx = this._ensure();
     if (!ctx) return;
     this.noteOff(midi);
     const src = ctx.createBufferSource();
-    src.buffer = this._getBuffer(ctx, midi);
-    const gain = ctx.createGain();
     const now = ctx.currentTime;
+    const sample = findNearestSample(midi);
+    const sampleBuf = sample ? this.sampleBank?.getBuffer(sample.rootMidi) : null;
+    if (sampleBuf) {
+      src.buffer = sampleBuf;
+      src.playbackRate.setValueAtTime(sample.playbackRate, now);
+    } else {
+      if (sample) this.sampleBank?.prioritize(sample.rootMidi);
+      src.buffer = this._getBuffer(ctx, midi);
+    }
+    const gain = ctx.createGain();
     gain.gain.setValueAtTime(1, now);
     src.connect(gain);
     gain.connect(ctx.destination);
@@ -484,6 +539,12 @@ class KeySynth {
     this.voices.set(midi, voice);
   }
   noteOff(midi) {
+    if (this._native) {
+      if (Number.isInteger(midi) && typeof this._native.nativeNoteOff === 'function') {
+        this._native.nativeNoteOff(midi);
+      }
+      return;
+    }
     const v = this.voices.get(midi);
     if (!v || !this.ctx) return;
     this.voices.delete(midi);
@@ -497,6 +558,12 @@ class KeySynth {
   }
   dispose() {
     this._disposed = true;
+    if (this._native) {
+      if (typeof this._native.nativeAllNotesOff === 'function') {
+        this._native.nativeAllNotesOff();
+      }
+      return;
+    }
     if (this._prewarmHandle !== null) {
       if (this._prewarmIsIdle && typeof window.cancelIdleCallback === 'function') {
         window.cancelIdleCallback(this._prewarmHandle);
@@ -509,6 +576,10 @@ class KeySynth {
     this._prewarmQueuedSet.clear();
     for (const m of [...this.voices.keys()]) this.noteOff(m);
     this.bufferCache.clear();
+    if (this.sampleBank) {
+      this.sampleBank.dispose();
+      this.sampleBank = null;
+    }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
