@@ -95,7 +95,8 @@ button:disabled {
 
 .app-shell {
   width: 100%;
-  min-height: 100dvh;
+  /* body 已有安全區內距，這裡要扣掉；否則文件永遠比螢幕高一截，會被往下捲，iOS 26 就會在上緣蓋模糊 */
+  min-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   margin: 0 auto;
 }
 
@@ -103,7 +104,7 @@ button:disabled {
 .page {
   width: 100%;
   max-width: 520px;
-  min-height: 100dvh;
+  min-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   margin: 0 auto;
   padding: 16px 20px 20px;
   display: flex;
@@ -117,14 +118,14 @@ button:disabled {
 }
 
 .page-edit {
-  height: 100dvh;
+  height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   min-height: 0;
   padding: 14px 20px calc(18px + env(safe-area-inset-bottom, 0px));
   gap: 10px;
 }
 
 .page-record {
-  height: 100dvh;
+  height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   min-height: 0;
   overflow: hidden;
   padding: calc(6px + env(safe-area-inset-top, 0px)) 8px calc(6px + env(safe-area-inset-bottom, 0px));
@@ -1050,7 +1051,7 @@ button:disabled {
   .page-record,
   .page-edit {
     max-width: none;
-    height: 100dvh;
+    height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     min-height: 0;
     padding: 8px 20px 10px;
     gap: 6px;
