@@ -16,7 +16,7 @@ const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.j
   'src/range/notes.js', 'src/range/vocalRange.js', 'src/range/rangeMeasure.js', 'src/range/accompanimentRange.js',
   'src/ui/piano.js', 'src/ui/additivePiano.js', 'src/ui/peakMonitor.js', 'src/ui/pianoDrawer.js',
   'src/ui/rangeChart.js', 'src/ui/metronomeIcon.js', 'src/ui/pitchCanvas.js', 'src/ui/singPianoRoll.js',
-  'src/ui/router.js', 'src/ui/tapTempo.js', 'src/ui/noZoom.js', 'src/ui/timeScrollbar.js',
+  'src/ui/router.js', 'src/ui/tapTempo.js', 'src/ui/noZoom.js', 'src/ui/timeScrollbar.js', 'src/ui/smoothClock.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {

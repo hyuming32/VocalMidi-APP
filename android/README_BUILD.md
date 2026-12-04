@@ -56,3 +56,20 @@ unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E "assets/www/(index\
    - 進入編輯與匯出頁（`#export/...`），點選下載 `.mid`（或同時下載 `.wav`）。
    - 確認畫面下方出現 Toast 提示已儲存至 `Downloads/VocalMIDI/`，並在手機的「檔案」App 中確認檔案可開啟且內容正常。
    - 點選「分享」按鈕，確認可正常開啟 Android 系統分享選單。
+
+## 效能實測要點
+
+### 手機上如何比較
+
+1. **錄音畫面彈琴延遲**：
+   - 進入錄音頁（`#record`）後，直接點擊下方鋼琴任意琴鍵（含第一次按下尚未按過的音、以及快速連按／滑奏），體感比較手指觸碰螢幕與聽到琴聲之間的延遲與卡頓感。
+   - 若要定量觀察，可用另一支手機以慢動作錄影同時拍攝手指觸鍵與螢幕／喇叭反應，計算觸碰到發聲的影格差。
+2. **上方音高畫面流暢度**：
+   - 在「準備錄音」與「錄音中」狀態下對麥克風發聲，觀察上方音高畫布（`pitchCanvas`）的白色播放線與捲動格線是否穩定以 60 fps 順暢推進（不再因 `AudioContext.currentTime` 分塊跳動而一頓一頓），同時注意下方鋼琴亮鍵與定位線是否仍正確跟隨。
+   - 切至「暫停」狀態後觀察畫面是否維持靜止、CPU／電量消耗是否降低，且雙指捏合縮放或旋轉螢幕後仍能即時重繪。
+
+### 本次效能改善摘要
+
+- **平滑音訊時鐘（`src/ui/smoothClock.js`、`sing-app.js`）**：優先使用 `getOutputTimestamp()` 並以 `performance.now()` 低通內插與離群值剔除，解決 Android WebView `AudioContext.currentTime` 跳動造成的畫面頓挫，同時同步用於節拍器擺錘動畫。
+- **消除每幀強制排版與無謂 DOM 寫入（`src/ui/pitchCanvas.js`、`src/ui/metronomeIcon.js`、`sing-app.js`）**：改由 `ResizeObserver` 快取畫布尺寸與 DPR、暫停無變化時略過重繪、`onPitch` 節流為每幀最多更新一次鋼琴 SVG、文字與節拍器屬性僅在數值改變時才寫入 DOM。
+- **降低鋼琴觸鍵延遲（`src/ui/piano.js`）**：`pressMidi()`／`pressKey()` 改為先觸發 `synth.noteOn()` 再更新畫面；`KeySynth` 於建構時即建立 `interactive` 延遲模式的 `AudioContext` 並在首次使用者手勢提前 `resume()`；面板建立與切換範圍後以 `requestIdleCallback` 逐鍵於閒置時間預渲染可見琴鍵與 C2–C6 的泛音緩衝。

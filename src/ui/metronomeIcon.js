@@ -175,9 +175,26 @@ export function createMetronomeButton(options = {}) {
     weight.setAttribute('fill', wFill);
     weight.setAttribute('y', String(weightY(state.bpm)));
     if (!on) {
-      pendulum.setAttribute('transform', 'rotate(0 12 26)');
-      topDot.setAttribute('r', '1.4');
-      topDot.setAttribute('fill', OFF_COLOR);
+      setPendulumAttrs('rotate(0 12 26)', '1.4', OFF_COLOR);
+    }
+  }
+
+  let lastTransform = null;
+  let lastDotR = null;
+  let lastDotFill = null;
+  /** 僅在屬性值改變時寫入 SVG，減少每幀 DOM 操作 */
+  function setPendulumAttrs(transform, r, fill) {
+    if (transform !== lastTransform) {
+      lastTransform = transform;
+      pendulum.setAttribute('transform', transform);
+    }
+    if (r !== lastDotR) {
+      lastDotR = r;
+      topDot.setAttribute('r', r);
+    }
+    if (fill !== lastDotFill) {
+      lastDotFill = fill;
+      topDot.setAttribute('fill', fill);
     }
   }
 
@@ -203,22 +220,20 @@ export function createMetronomeButton(options = {}) {
       if (styleDirty) applyStaticStyle();
 
       if (!state.enabled) {
-        pendulum.setAttribute('transform', 'rotate(0 12 26)');
-        topDot.setAttribute('r', '1.4');
-        topDot.setAttribute('fill', OFF_COLOR);
+        setPendulumAttrs('rotate(0 12 26)', '1.4', OFF_COLOR);
         return;
       }
 
       if (playing && Number.isFinite(sec)) {
         const angle = metronomeAngle(sec, firstBeat, state.bpm, state.timeSig);
         const flash = isDownbeatFlash(sec, firstBeat, state.bpm, state.timeSig);
-        pendulum.setAttribute('transform', `rotate(${angle.toFixed(1)} 12 26)`);
-        topDot.setAttribute('r', flash ? '2.3' : '1.4');
-        topDot.setAttribute('fill', flash ? FLASH_COLOR : ACCENT_COLOR);
+        setPendulumAttrs(
+          `rotate(${angle.toFixed(1)} 12 26)`,
+          flash ? '2.3' : '1.4',
+          flash ? FLASH_COLOR : ACCENT_COLOR,
+        );
       } else {
-        pendulum.setAttribute('transform', 'rotate(0 12 26)');
-        topDot.setAttribute('r', '1.4');
-        topDot.setAttribute('fill', ACCENT_COLOR);
+        setPendulumAttrs('rotate(0 12 26)', '1.4', ACCENT_COLOR);
       }
     },
   };
@@ -362,9 +377,26 @@ export function createTransportMetronome(options = {}) {
     weight.setAttribute('fill', wFill);
     weight.setAttribute('y', String(weightY(state.bpm)));
     if (!on) {
-      pendulum.setAttribute('transform', 'rotate(0 12 26)');
-      topDot.setAttribute('r', '1.8');
-      topDot.setAttribute('fill', OFF_COLOR);
+      setPendulumAttrs('rotate(0 12 26)', '1.8', OFF_COLOR);
+    }
+  }
+
+  let lastTransform = null;
+  let lastDotR = null;
+  let lastDotFill = null;
+  /** 僅在屬性值改變時寫入 SVG，減少每幀 DOM 操作 */
+  function setPendulumAttrs(transform, r, fill) {
+    if (transform !== lastTransform) {
+      lastTransform = transform;
+      pendulum.setAttribute('transform', transform);
+    }
+    if (r !== lastDotR) {
+      lastDotR = r;
+      topDot.setAttribute('r', r);
+    }
+    if (fill !== lastDotFill) {
+      lastDotFill = fill;
+      topDot.setAttribute('fill', fill);
     }
   }
 
@@ -477,22 +509,20 @@ export function createTransportMetronome(options = {}) {
       if (dirty) applyStaticStyle();
 
       if (!state.enabled) {
-        pendulum.setAttribute('transform', 'rotate(0 12 26)');
-        topDot.setAttribute('r', '1.8');
-        topDot.setAttribute('fill', OFF_COLOR);
+        setPendulumAttrs('rotate(0 12 26)', '1.8', OFF_COLOR);
         return;
       }
 
       if (playing && Number.isFinite(sec)) {
         const angle = metronomeAngle(sec, firstBeat, state.bpm, state.timeSig);
         const flash = isDownbeatFlash(sec, firstBeat, state.bpm, state.timeSig);
-        pendulum.setAttribute('transform', `rotate(${angle.toFixed(1)} 12 26)`);
-        topDot.setAttribute('r', flash ? '2.5' : '1.8');
-        topDot.setAttribute('fill', flash ? FLASH_COLOR : ACCENT_COLOR);
+        setPendulumAttrs(
+          `rotate(${angle.toFixed(1)} 12 26)`,
+          flash ? '2.5' : '1.8',
+          flash ? FLASH_COLOR : ACCENT_COLOR,
+        );
       } else {
-        pendulum.setAttribute('transform', 'rotate(0 12 26)');
-        topDot.setAttribute('r', '1.8');
-        topDot.setAttribute('fill', ACCENT_COLOR);
+        setPendulumAttrs('rotate(0 12 26)', '1.8', ACCENT_COLOR);
       }
     },
     dispose() {
