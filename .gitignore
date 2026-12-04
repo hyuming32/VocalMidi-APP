@@ -1,0 +1,11 @@
+# Android 建置產物與自動同步的網頁資源
+android/app/src/main/assets/www/
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+*.iml
+
+# 系統暫存檔
+.DS_Store
