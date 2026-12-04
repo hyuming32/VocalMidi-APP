@@ -6,6 +6,7 @@ import {
   computeAccompanimentRange,
   countWhiteKeys,
   nextWhiteAfter,
+  upperRowStartAfter,
   nthWhiteFrom,
   snapUpToWhite,
 } from '../range/accompanimentRange.js';
@@ -1272,7 +1273,7 @@ function computeWideSongSpec(songRange, availW, lowerShift, upperShift) {
   const { baseC, perRow, fits } = computeWideSongAnchor(songRange, availW);
   const lowerBase = baseC;
   const lowerBaseEnd = nthWhiteFrom(lowerBase, perRow - 1);
-  const upperBase = fits ? lowerBase : nextWhiteAfter(lowerBaseEnd);
+  const upperBase = fits ? lowerBase : upperRowStartAfter(lowerBaseEnd);
   return {
     perRow,
     fits,
