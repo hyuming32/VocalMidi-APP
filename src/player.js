@@ -1,5 +1,5 @@
 // WebAudio 播放器：支援人聲、伴奏、原曲（人聲＋伴奏）、MIDI、人聲＋MIDI 五種模式。
-import { renderNotes } from './synth.js';
+import { renderNotes, renderNotesPiano } from './synth.js';
 
 function toArrayBuffer(bytes) {
   if (!bytes) return null;
@@ -112,10 +112,17 @@ export class Player {
     return this._musicBuf;
   }
 
-  _getMidi() {
+  async _getMidi() {
     if (this._midiDirty || !this._midiBuf) {
       const rate = this._ctx.sampleRate || 44100;
-      const pcm = renderNotes(this.getNotes(), Math.max(1, this.duration), rate);
+      const notes = this.getNotes();
+      const dur = Math.max(1, this.duration);
+      let pcm;
+      try {
+        pcm = await renderNotesPiano(this._ctx, notes, dur, rate); // 真鋼琴取樣
+      } catch {
+        pcm = renderNotes(notes, dur, rate); // 取樣整個失敗：退回加法合成
+      }
       const buf = this._ctx.createBuffer(1, pcm.length, rate);
       buf.getChannelData(0).set(pcm);
       this._midiBuf = buf;
@@ -139,7 +146,7 @@ export class Player {
       if (m) out.push({ buf: m, kind: 'music' });
     }
     if (mode === 'midi' || mode === 'vocal+midi') {
-      out.push({ buf: this._getMidi(), kind: 'midi' });
+      out.push({ buf: await this._getMidi(), kind: 'midi' });
     }
     return out;
   }
