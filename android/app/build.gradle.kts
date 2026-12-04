@@ -38,9 +38,9 @@ android {
         jvmTarget = "17"
     }
 
-    // 確保大型模型與 WASM / ES 模組檔不被壓縮損壞
+    // 確保大型模型、WASM、ES 模組與鋼琴取樣檔不被壓縮損壞
     androidResources {
-        noCompress += listOf("onnx", "wasm", "mjs")
+        noCompress += listOf("onnx", "wasm", "mjs", "mp3")
     }
 }
 
@@ -65,6 +65,7 @@ val syncWebAssets by tasks.registering(Sync::class) {
             "src/**",
             "vendor/**",
             "models/**",
+            "samples/**",
             "icons/**"
         )
         exclude(

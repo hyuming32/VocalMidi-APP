@@ -3,6 +3,7 @@ importScripts('version.js');  // 版本號在 version.js，改那裡就好
 const VERSION = `${self.APP_VERSION}+${self.APP_BUILD}`.replace(/[^0-9A-Za-z.+-]/g, '');
 const SHELL_CACHE = `vocalmidi-shell-${VERSION}`;
 const ASSET_CACHE = 'vocalmidi-assets-v1';        // 模型與執行環境：檔名含版本，長期保存
+const SAMPLES_CACHE = 'vocalmidi-samples-v1';     // 真鋼琴取樣：長期保存，不隨 VERSION 更換而清除
 const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.js', 'manifest.webmanifest',
   'sing.html', 'sing.css', 'sing-app.js', 'version.js',
   'src/fft.js', 'src/util.js', 'src/resample.js', 'src/separate.js', 'src/pitch.js', 'src/transcribe.js', 'src/tuningMode.js',
@@ -14,7 +15,7 @@ const SHELL = ['./', 'index.html', 'song.html', 'style.css', 'app.js', 'worker.j
   'src/mic/capture.worklet.js', 'src/mic/fftLite.js', 'src/mic/pitch.worker.js', 'src/mic/pitchConfig.js',
   'src/mic/pitchTracker.js', 'src/mic/sampleRate.js', 'src/mic/yin.js',
   'src/range/notes.js', 'src/range/vocalRange.js', 'src/range/rangeMeasure.js', 'src/range/accompanimentRange.js',
-  'src/ui/piano.js', 'src/ui/additivePiano.js', 'src/ui/peakMonitor.js', 'src/ui/pianoDrawer.js',
+  'src/ui/piano.js', 'src/ui/pianoSamples.js', 'src/ui/additivePiano.js', 'src/ui/peakMonitor.js', 'src/ui/pianoDrawer.js',
   'src/ui/rangeChart.js', 'src/ui/metronomeIcon.js', 'src/ui/pitchCanvas.js', 'src/ui/singPianoRoll.js',
   'src/ui/router.js', 'src/ui/tapTempo.js', 'src/ui/noZoom.js', 'src/ui/timeScrollbar.js', 'src/ui/smoothClock.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
@@ -59,8 +60,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   const big = url.pathname.includes('/models/') || url.pathname.includes('/vendor/');
+  const isPianoSample = url.pathname.includes('/samples/piano/');
   event.respondWith((async () => {
     try {
+      if (isPianoSample) return isolate(await fromCache(SAMPLES_CACHE, request, event));
       if (big) return isolate(await fromCache(ASSET_CACHE, request, event));
       // 介面檔：先上網拿最新版（3 秒逾時），離線或失敗才用快取。
       const cache = await caches.open(SHELL_CACHE);

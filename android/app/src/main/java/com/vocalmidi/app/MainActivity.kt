@@ -45,6 +45,7 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var keySynth: NativeKeySynth
     private var pendingPermissionRequest: PermissionRequest? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
 
@@ -125,6 +126,10 @@ class MainActivity : AppCompatActivity() {
             WindowInsetsCompat.CONSUMED
         }
 
+        keySynth = NativeKeySynth(this).apply {
+            prepare()
+        }
+
         configureWebView()
         ensureAudioPermissionOnStart()
         setupBackNavigation()
@@ -136,12 +141,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::keySynth.isInitialized) {
+            keySynth.onResume()
+        }
+    }
+
+    override fun onPause() {
+        if (::keySynth.isInitialized) {
+            keySynth.onPause()
+        }
+        super.onPause()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
     }
 
     override fun onDestroy() {
+        if (::keySynth.isInitialized) {
+            keySynth.release()
+        }
         pendingPermissionRequest?.deny()
         pendingPermissionRequest = null
         fileChooserCallback?.onReceiveValue(null)
@@ -289,9 +311,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 提供給網頁端呼叫的原生檔案儲存與分享介面。
+     * 提供給網頁端呼叫的原生檔案儲存、分享與低延遲鋼琴發聲介面。
      */
     private inner class VocalMidiBridge {
+
+        @JavascriptInterface
+        fun nativeNoteOn(midi: Int) {
+            keySynth.noteOn(midi)
+        }
+
+        @JavascriptInterface
+        fun nativeNoteOff(midi: Int) {
+            keySynth.noteOff(midi)
+        }
+
+        @JavascriptInterface
+        fun nativeAllNotesOff() {
+            keySynth.allNotesOff()
+        }
+
+        @JavascriptInterface
+        fun nativeSynthPrepare() {
+            keySynth.prepare()
+        }
 
         @JavascriptInterface
         fun saveFile(name: String, mime: String, base64: String): Boolean {

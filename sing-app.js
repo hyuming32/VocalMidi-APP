@@ -1547,7 +1547,7 @@ function renderSettings() {
       <button type="button" id="settings-diag-copy" class="btn-outline" style="min-height:44px;font-size:14px">複製診斷紀錄</button>
     </div>
 
-    <p style="margin:auto 0 0;font-size:12px;color:var(--muted);text-align:center">設定只存在這台裝置上<br><span id="settings-version"></span></p>
+    <p style="margin:auto 0 0;font-size:12px;color:var(--muted);text-align:center">設定只存在這台裝置上<br><span id="settings-version"></span><br><span style="font-size:11px">鋼琴音色：Salamander Grand Piano V3 © Alexander Holm（<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">CC BY 3.0</a>）</span></p>
   </div>`;
 
   updateColorSection();
