@@ -52,6 +52,15 @@ export function nextWhiteAfter(midi) {
 }
 
 /**
+ * 上排起點：若下排最後一顆白鍵後面緊接黑鍵（C/D/F/G/A 結尾），
+ * 上排從該白鍵重疊起算，避免交界那個半音兩排都按不到。
+ */
+export function upperRowStartAfter(lowerHighMidi) {
+  const h = Math.round(lowerHighMidi);
+  return isBlackKey(h + 1) ? h : nextWhiteAfter(h);
+}
+
+/**
  * 取得目前設定對應的目標歌唱範圍 [targetLow, targetHigh] 與伴奏琴基準起點（未套用八度偏移）。
  * - 測過音域且選用「我的音域」→ 使用測量原始範圍（若有 raw 則用 raw，否則 low/high）
  * - 預設「完整 C2–C6」→ 伴奏琴從 C3 (48) 開始到 C6 (84)
@@ -155,12 +164,12 @@ export function computeAccompanimentRange({
     const pWin = computeCenteredWindow(targetLow, targetHigh, perRowWhites * 2, shift);
     pLowerLow = pWin.lowMidi;
     pLowerHigh = nthWhiteFrom(pLowerLow, perRowWhites - 1);
-    pUpperLow = nextWhiteAfter(pLowerHigh);
+    pUpperLow = upperRowStartAfter(pLowerHigh);
     pUpperHigh = nthWhiteFrom(pUpperLow, perRowWhites - 1);
   } else {
     pLowerLow = baseStartWhite + shiftSemis;
     pLowerHigh = nthWhiteFrom(pLowerLow, perRowWhites - 1);
-    pUpperLow = nextWhiteAfter(pLowerHigh);
+    pUpperLow = upperRowStartAfter(pLowerHigh);
     pUpperHigh = nthWhiteFrom(pUpperLow, perRowWhites - 1);
   }
 
