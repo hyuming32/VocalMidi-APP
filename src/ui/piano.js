@@ -365,18 +365,47 @@ class KeySynth {
     this.ctx = null;
     this.voices = new Map();
     this.bufferCache = new Map();
+    this.cachedSampleRate = 0;
+    this._disposed = false;
+    this._prewarmQueue = [];
+    this._prewarmQueuedSet = new Set();
+    this._prewarmHandle = null;
+    this._prewarmIsIdle = false;
+    this._createContext();
+  }
+  _createContext() {
+    if (this.ctx || this._disposed) return this.ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try {
+      this.ctx = new AC({ latencyHint: 'interactive' });
+    } catch {
+      try {
+        this.ctx = new AC();
+      } catch {
+        this.ctx = null;
+      }
+    }
+    return this.ctx;
+  }
+  unlock() {
+    this._ensure();
   }
   _ensure() {
-    if (!this.ctx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) this.ctx = new AC();
-    }
+    if (this._disposed) return null;
+    if (!this.ctx) this._createContext();
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
   _getBuffer(ctx, midi) {
+    if (this.cachedSampleRate && this.cachedSampleRate !== ctx.sampleRate) {
+      this.bufferCache.clear();
+      this._prewarmQueue.length = 0;
+      this._prewarmQueuedSet.clear();
+    }
+    this.cachedSampleRate = ctx.sampleRate;
     let buf = this.bufferCache.get(midi);
     if (!buf) {
       const pcm = renderAdditiveNote(midi, ctx.sampleRate, 3.2);
@@ -385,6 +414,53 @@ class KeySynth {
       this.bufferCache.set(midi, buf);
     }
     return buf;
+  }
+  /** 排入閒置預渲染佇列（每次僅算 1 個鍵，避免卡住主執行緒） */
+  prewarm(midis) {
+    if (this._disposed) return;
+    const ctx = this.ctx || this._createContext();
+    if (!ctx) return;
+    if (this.cachedSampleRate && this.cachedSampleRate !== ctx.sampleRate) {
+      this.bufferCache.clear();
+      this._prewarmQueue.length = 0;
+      this._prewarmQueuedSet.clear();
+    }
+    this.cachedSampleRate = ctx.sampleRate;
+    for (const m of midis) {
+      if (!Number.isInteger(m) || m < 21 || m > 108) continue;
+      if (!this.bufferCache.has(m) && !this._prewarmQueuedSet.has(m)) {
+        this._prewarmQueuedSet.add(m);
+        this._prewarmQueue.push(m);
+      }
+    }
+    this._schedulePrewarm();
+  }
+  _schedulePrewarm() {
+    if (this._disposed || this._prewarmHandle !== null || this._prewarmQueue.length === 0) return;
+    if (typeof window.requestIdleCallback === 'function') {
+      this._prewarmIsIdle = true;
+      this._prewarmHandle = window.requestIdleCallback(() => this._runPrewarmStep(), { timeout: 200 });
+    } else {
+      this._prewarmIsIdle = false;
+      this._prewarmHandle = window.setTimeout(() => this._runPrewarmStep(), 16);
+    }
+  }
+  _runPrewarmStep() {
+    this._prewarmHandle = null;
+    if (this._disposed) return;
+    const ctx = this.ctx || this._createContext();
+    if (!ctx) return;
+    while (this._prewarmQueue.length > 0) {
+      const midi = this._prewarmQueue.shift();
+      this._prewarmQueuedSet.delete(midi);
+      if (!this.bufferCache.has(midi)) {
+        this._getBuffer(ctx, midi);
+        break;
+      }
+    }
+    if (this._prewarmQueue.length > 0) {
+      this._schedulePrewarm();
+    }
   }
   noteOn(midi) {
     const ctx = this._ensure();
@@ -420,6 +496,17 @@ class KeySynth {
     } catch {}
   }
   dispose() {
+    this._disposed = true;
+    if (this._prewarmHandle !== null) {
+      if (this._prewarmIsIdle && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(this._prewarmHandle);
+      } else {
+        clearTimeout(this._prewarmHandle);
+      }
+      this._prewarmHandle = null;
+    }
+    this._prewarmQueue.length = 0;
+    this._prewarmQueuedSet.clear();
     for (const m of [...this.voices.keys()]) this.noteOff(m);
     this.bufferCache.clear();
     if (this.ctx) {
@@ -427,6 +514,26 @@ class KeySynth {
       this.ctx = null;
     }
   }
+}
+
+/** 面板掛載後的第一次使用者手勢即嘗試喚醒 AudioContext（只觸發一次） */
+function bindFirstGestureUnlock(synth) {
+  if (!synth) return () => {};
+  let done = false;
+  const unlock = () => {
+    if (done) return;
+    done = true;
+    document.removeEventListener('pointerdown', unlock, true);
+    document.removeEventListener('touchstart', unlock, true);
+    synth.unlock();
+  };
+  document.addEventListener('pointerdown', unlock, { capture: true, once: true, passive: true });
+  document.addEventListener('touchstart', unlock, { capture: true, once: true, passive: true });
+  return () => {
+    done = true;
+    document.removeEventListener('pointerdown', unlock, true);
+    document.removeEventListener('touchstart', unlock, true);
+  };
 }
 
 /**
@@ -459,6 +566,7 @@ export function createPianoPanel(mountEl, options = {}) {
 
   const interactiveAudio = options.interactiveAudio !== false;
   const synth = interactiveAudio ? new KeySynth() : null;
+  const unbindGestureUnlock = bindFirstGestureUnlock(synth);
 
   const root = document.createElement('div');
   root.className = 'piano-wrap';
@@ -789,6 +897,12 @@ export function createPianoPanel(mountEl, options = {}) {
     }
     applyScrollTransform();
     updateNeedleVisual();
+    if (synth) {
+      const prewarmList = [];
+      for (const m of keyNodes.keys()) prewarmList.push(m);
+      for (let m = 36; m <= 84; m++) prewarmList.push(m);
+      synth.prewarm(prewarmList);
+    }
   }
 
   // 拉桿點擊收合／展開、上下拖曳調整高度
@@ -878,9 +992,9 @@ export function createPianoPanel(mountEl, options = {}) {
     return keyAt(x, y, currentLayout);
   }
   function pressKey(midi) {
+    synth?.noteOn(midi);
     pressedMidis.add(midi);
     styleKeyVisual(midi);
-    synth?.noteOn(midi);
   }
   function releaseKey(midi) {
     const stillHeld = [...activePointers.values()].includes(midi);
@@ -1012,6 +1126,7 @@ export function createPianoPanel(mountEl, options = {}) {
     dispose() {
       if (scrollAnimRaf) cancelAnimationFrame(scrollAnimRaf);
       if (ro) ro.disconnect();
+      unbindGestureUnlock();
       synth?.dispose();
     },
   };
@@ -1125,6 +1240,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
   };
 
   const synth = new KeySynth();
+  const unbindGestureUnlock = bindFirstGestureUnlock(synth);
   const root = document.createElement('div');
   root.className = 'piano-wrap accom-piano-wrap';
 
@@ -1319,14 +1435,17 @@ export function createAccompanimentPiano(mountEl, options = {}) {
   }
 
   function pressMidi(midi) {
+    const isNewPress = !pressedMidis.has(midi);
+    if (isNewPress && state.pianoSoundEnabled) {
+      synth.noteOn(midi);
+    }
     clearTimeout(noteReadoutTimer);
     noteReadoutTimer = null;
     setNoteReadout(noteName(midi));
-    if (!pressedMidis.has(midi)) {
+    if (isNewPress) {
       pressedMidis.add(midi);
       for (const ctrl of rowControllers) styleRowKey(ctrl, midi);
       if (state.pianoSoundEnabled) {
-        synth.noteOn(midi);
         options.onAudibleKeyPress?.(midi);
       }
     }
@@ -1736,7 +1855,22 @@ export function createAccompanimentPiano(mountEl, options = {}) {
     return btn;
   }
 
+  function prewarmVisibleKeys() {
+    const midis = [];
+    for (const c of rowControllers) {
+      for (const m of c.keyNodes.keys()) midis.push(m);
+    }
+    // 中央 C（C4 = 60）上下各 2 個八度（C2 = 36 .. C6 = 84）
+    for (let m = 36; m <= 84; m++) midis.push(m);
+    synth.prewarm(midis);
+  }
+
   function rebuild() {
+    rebuildLayout();
+    prewarmVisibleKeys();
+  }
+
+  function rebuildLayout() {
     containerWidth = root.clientWidth || mountEl.clientWidth || (state.isLandscape ? 804 : 350);
     updateHandleText();
     rowControllers = [];
@@ -2266,6 +2400,7 @@ export function createAccompanimentPiano(mountEl, options = {}) {
       clearTimeout(noteReadoutTimer);
       clearTimeout(modeTipTimer);
       if (ro) ro.disconnect();
+      unbindGestureUnlock();
       synth.dispose();
     },
   };

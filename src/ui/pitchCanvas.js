@@ -34,6 +34,13 @@ export function createPitchCanvas(canvas, options = {}) {
     try { localStorage.setItem(SPAN_KEY, String(Math.round(pitchSpan * 10) / 10)); } catch { /* ignore */ }
   };
   let lastSung = null; // { midi, cents, name } | null
+  // 快取畫布邏輯尺寸與 DPR，避免 draw() 每幀讀取 clientWidth/clientHeight 觸發強制排版
+  let cachedCssW = 350;
+  let cachedCssH = 200;
+  let cachedDpr = 1;
+  let dirty = true;
+  let lastDrawnSec = NaN;
+  let lastDrawnLen = -1;
 
   const pointers = new Map();
   let lastPinchDy = 0;
@@ -48,6 +55,7 @@ export function createPitchCanvas(canvas, options = {}) {
       const now = performance.now();
       if (now - lastTapMs < 300) {
         pitchSpan = DEFAULT_SPAN;
+        dirty = true;
         saveSpan();
       }
       lastTapMs = now;
@@ -61,6 +69,7 @@ export function createPitchCanvas(canvas, options = {}) {
     const dy = Math.abs(a - b);
     if (dy > 20 && lastPinchDy > 20) {
       pitchSpan = clampSpan(pitchSpan * (lastPinchDy / dy));
+      dirty = true;
     }
     lastPinchDy = dy;
   });
@@ -72,6 +81,7 @@ export function createPitchCanvas(canvas, options = {}) {
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     pitchSpan = clampSpan(pitchSpan * (1 + e.deltaY * 0.002));
+    dirty = true;
     saveSpan();
   }, { passive: false });
 
@@ -85,7 +95,21 @@ export function createPitchCanvas(canvas, options = {}) {
       canvas.width = w;
       canvas.height = h;
     }
+    cachedCssW = cssW;
+    cachedCssH = cssH;
+    cachedDpr = dpr;
+    dirty = true;
   }
+
+  let ro = null;
+  const onWindowResize = () => resize();
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => resize());
+    ro.observe(canvas);
+  } else {
+    window.addEventListener('resize', onWindowResize);
+  }
+  resize();
 
   /**
    * 推入即時音高偵測點。
@@ -107,6 +131,7 @@ export function createPitchCanvas(canvas, options = {}) {
     } else {
       lastSung = null;
     }
+    dirty = true;
   }
 
   /**
@@ -114,10 +139,13 @@ export function createPitchCanvas(canvas, options = {}) {
    * @param {number} currentSongSec 目前相對於第 1 小節第 1 拍的秒數（預備拍時為負值）
    */
   function draw(currentSongSec) {
-    resize();
     if (!canvas.width || !canvas.height) return;
-    const cssW = canvas.clientWidth || 350;
-    const cssH = canvas.clientHeight || 200;
+    // 暫停或靜止時若時間、資料長度皆未變且無縮放/resize/reset，略過重繪
+    if (!dirty && currentSongSec === lastDrawnSec && points.length === lastDrawnLen) {
+      return;
+    }
+    const cssW = cachedCssW;
+    const cssH = cachedCssH;
     const g = canvas.getContext('2d');
     g.save();
     g.scale(canvas.width / cssW, canvas.height / cssH);
@@ -278,12 +306,18 @@ export function createPitchCanvas(canvas, options = {}) {
     }
 
     g.restore();
+    dirty = false;
+    lastDrawnSec = currentSongSec;
+    lastDrawnLen = points.length;
   }
 
   function reset() {
     points.length = 0;
     lastSung = null;
     centerMidi = 60;
+    dirty = true;
+    lastDrawnSec = NaN;
+    lastDrawnLen = -1;
   }
 
   return {
@@ -294,6 +328,15 @@ export function createPitchCanvas(canvas, options = {}) {
     setMeter({ bpm: nextBpm, timeSig: nextTimeSig }) {
       if (nextBpm) bpm = nextBpm;
       if (nextTimeSig) timeSig = nextTimeSig;
+      dirty = true;
+    },
+    dispose() {
+      if (ro) {
+        ro.disconnect();
+        ro = null;
+      } else {
+        window.removeEventListener('resize', onWindowResize);
+      }
     },
   };
 }

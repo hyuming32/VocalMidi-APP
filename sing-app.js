@@ -30,6 +30,7 @@ import { createTapTempo } from './src/ui/tapTempo.js';
 import { LANDSCAPE_MQ, createAccompanimentPiano, renderPianoPreviewSvg } from './src/ui/piano.js';
 import { createMetronomeButton, createTransportMetronome } from './src/ui/metronomeIcon.js';
 import { createPitchCanvas } from './src/ui/pitchCanvas.js';
+import { createSmoothClock } from './src/ui/smoothClock.js';
 import { createRangeTestKeyboard, renderVocalRangeSelector } from './src/ui/rangeChart.js';
 import { SingPianoRoll } from './src/ui/singPianoRoll.js';
 import { createTimeScrollbar } from './src/ui/timeScrollbar.js';
@@ -2925,12 +2926,25 @@ async function renderRecord(seq) {
 
   const recorder = new SingRecorder();
   const pitchCtrl = createPitchCanvas(pitchCanvasEl, { bpm, timeSig });
+  const smoothClock = createSmoothClock();
   let disposed = false;
   let busyProcessing = false;
   let rafId = 0;
   let latestSongSec = 0;
+  let lastPillText = null;
+  let pendingPianoPitch = null;
+  let lastAppliedTargetMidi = undefined;
+  let lastAppliedSungMidi = undefined;
   let keyWarnTimer = null;
   let previewReadyPromise = Promise.resolve(false);
+
+  /** 僅在文字內容實際改變時更新狀態膠囊，避免每幀無謂的 DOM 寫入 */
+  function setPillText(text) {
+    if (text !== lastPillText) {
+      lastPillText = text;
+      pillTextEl.textContent = text;
+    }
+  }
 
   function syncPitchHeight() {
     pitchCanvasEl.style.height = '';
@@ -3290,7 +3304,7 @@ async function renderRecord(seq) {
     if (recState === 'ready') {
       recTitleEl.textContent = '準備錄音';
       statePillEl.className = 'rec-state-pill is-ready';
-      pillTextEl.textContent = '準備中';
+      setPillText('準備中');
       readyInfoEl.classList.remove('hidden');
       metroHintEl.textContent = '點中間開始／停止（試聽）';
       beatInlineEl.classList.add('hidden');
@@ -3306,7 +3320,7 @@ async function renderRecord(seq) {
     } else if (recState === 'recording') {
       recTitleEl.textContent = '錄音中';
       statePillEl.className = 'rec-state-pill is-recording';
-      pillTextEl.textContent = `${isLand ? '錄音中 ' : ''}${fmtDuration(Math.max(0, latestSongSec))}`;
+      setPillText(`${isLand ? '錄音中 ' : ''}${fmtDuration(Math.max(0, latestSongSec))}`);
       readyInfoEl.classList.add('hidden');
       beatInlineEl.classList.remove('hidden');
       pauseBadgeTop.classList.add('hidden');
@@ -3328,7 +3342,7 @@ async function renderRecord(seq) {
       const pSec = pauseInfo?.pauseSongSec ?? 0;
       recTitleEl.textContent = '暫停';
       statePillEl.className = 'rec-state-pill is-paused';
-      pillTextEl.textContent = `暫停 ${fmtDuration(pSec)}`;
+      setPillText(`暫停 ${fmtDuration(pSec)}`);
       readyInfoEl.classList.remove('hidden');
       metroHintEl.textContent = '暫停中速度鎖定';
       beatInlineEl.classList.add('hidden');
@@ -3360,24 +3374,35 @@ async function renderRecord(seq) {
     cancelAnimationFrame(rafId);
     const tick = () => {
       if (disposed || seq !== renderSeq) return;
+      if (pendingPianoPitch) {
+        const { targetMidi, sungMidi } = pendingPianoPitch;
+        pendingPianoPitch = null;
+        if (targetMidi !== lastAppliedTargetMidi || sungMidi !== lastAppliedSungMidi) {
+          lastAppliedTargetMidi = targetMidi;
+          lastAppliedSungMidi = sungMidi;
+          pianoCtrl.setValues({ targetMidi, sungMidi });
+        }
+      }
       if (recorder.ctx && recorder.active) {
         if (recState === 'recording') {
+          const smoothNow = smoothClock.now(recorder.ctx);
           latestSongSec =
             recorder.currentStartSongSec +
-            (recorder.ctx.currentTime - recorder.t0 - recorder.countInDurationSec);
-          pillTextEl.textContent = `${landQuery.matches ? '錄音中 ' : ''}${fmtDuration(Math.max(0, latestSongSec))}`;
+            (smoothNow - recorder.t0 - recorder.countInDurationSec);
+          setPillText(`${landQuery.matches ? '錄音中 ' : ''}${fmtDuration(Math.max(0, latestSongSec))}`);
           metroCtrl.update({
             enabled: recMetOn,
             playing: true,
             locked: true,
             bpm,
             timeSig,
-            sec: recorder.ctx.currentTime - recorder.t0,
+            sec: smoothNow - recorder.t0,
             firstBeat: 0,
           });
           pitchCtrl.draw(latestSongSec);
         } else if (recState === 'ready') {
-          latestSongSec = recorder.ctx.currentTime - recorder.previewBaseT;
+          const smoothNow = smoothClock.now(recorder.ctx);
+          latestSongSec = smoothNow - recorder.previewBaseT;
           const metPlaying = Boolean(previewMetOn && recorder.metronome?.running);
           metroCtrl.update({
             enabled: previewMetOn,
@@ -3385,7 +3410,7 @@ async function renderRecord(seq) {
             locked: false,
             bpm,
             timeSig,
-            sec: metPlaying ? recorder.ctx.currentTime - recorder.metronome.t0 : 0,
+            sec: metPlaying ? smoothNow - recorder.metronome.t0 : 0,
             firstBeat: 0,
           });
           pitchCtrl.draw(latestSongSec);
@@ -3409,6 +3434,7 @@ async function renderRecord(seq) {
       recMetOn = true;
       warnedAudibleKey = false;
       pitchCtrl.reset();
+      smoothClock.reset();
       isCountIn = countInBars > 0;
       countInTargetTotal = countInBars * beatsPerBar;
       currentBar = 1;
@@ -3444,6 +3470,7 @@ async function renderRecord(seq) {
       const info = await recorder.pauseRecording();
       if (!info || disposed || seq !== renderSeq) return;
       pauseInfo = info;
+      smoothClock.reset();
       recState = 'paused';
       renderStateChrome();
     } finally {
@@ -3462,6 +3489,7 @@ async function renderRecord(seq) {
       currentBar = 1;
       currentBeat = 0;
       latestSongSec = resumeSongSec - barDurationSec();
+      smoothClock.reset();
       recState = 'recording';
       renderStateChrome();
       renderBeatBoxes();
@@ -3490,6 +3518,7 @@ async function renderRecord(seq) {
       pauseInfo = null;
       warnedAudibleKey = false;
       pitchCtrl.reset();
+      smoothClock.reset();
       clipCountEl.textContent = '破音 0';
       clipCountEl.classList.remove('has-clip');
       if (vClipEl) {
@@ -3626,9 +3655,9 @@ async function renderRecord(seq) {
           }
           if (hz > 0 && Number.isFinite(hz)) {
             const m = 69 + 12 * Math.log2(hz / 440);
-            pianoCtrl.setValues({ targetMidi: Math.round(m), sungMidi: m });
+            pendingPianoPitch = { targetMidi: Math.round(m), sungMidi: m };
           } else {
-            pianoCtrl.setValues({ targetMidi: null, sungMidi: null });
+            pendingPianoPitch = { targetMidi: null, sungMidi: null };
           }
         },
         onLevel(info) {
@@ -3714,6 +3743,8 @@ async function renderRecord(seq) {
     document.removeEventListener('pointerdown', onDocPointerDownForAudio, true);
     document.removeEventListener('touchend', onDocPointerDownForAudio, true);
     pitchRo?.disconnect();
+    pitchCtrl.dispose?.();
+    smoothClock.reset();
     metroCtrl.dispose();
     pianoCtrl.dispose();
     if (!busyProcessing && recorder.active) {
